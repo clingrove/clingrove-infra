@@ -1,4 +1,4 @@
-.PHONY: help init config lint gitleaks ci
+.PHONY: help init config lint gitleaks ci up down ps psql
 
 LINT_PATHS := compose.yml .github/ $(wildcard config/)
 
@@ -22,3 +22,15 @@ gitleaks: ## Scan git history for secrets (skipped if gitleaks is not installed)
 	fi
 
 ci: init config lint gitleaks ## Run the CI checks locally
+
+up: ## Start the stack and wait until healthy
+	docker compose up -d --wait
+
+down: ## Stop the stack (volumes are kept)
+	docker compose down
+
+ps: ## Show service status
+	docker compose ps
+
+psql: ## Open psql as the postgres superuser
+	docker compose exec postgres psql -U postgres
