@@ -1,4 +1,4 @@
-.PHONY: help init config lint gitleaks ci up down ps psql db-bootstrap test-db
+.PHONY: help init config lint gitleaks ci rabbit-definitions up down ps psql db-bootstrap test-db
 
 LINT_PATHS := compose.yml .github/ $(wildcard config/)
 
@@ -23,7 +23,10 @@ gitleaks: ## Scan git history for secrets (skipped if gitleaks is not installed)
 
 ci: init config lint gitleaks ## Run the CI checks locally
 
-up: ## Start the stack and wait until healthy
+rabbit-definitions: ## Render generated/rabbitmq-definitions.json from services.txt and secrets
+	@bash scripts/render-rabbitmq-definitions.sh
+
+up: rabbit-definitions ## Start the stack and wait until healthy
 	docker compose up -d --wait
 
 down: ## Stop the stack (volumes are kept)

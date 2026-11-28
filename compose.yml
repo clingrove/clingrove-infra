@@ -7,8 +7,6 @@ networks:
 secrets:
   postgres_password:
     file: ./secrets/postgres_password
-  mq_admin:
-    file: ./secrets/mq_admin
 
 volumes:
   clingrove_pgdata:
@@ -71,19 +69,16 @@ services:
     restart: unless-stopped
     # Node name is rabbit@<hostname>: keep it fixed so the volume is reused.
     hostname: rabbitmq
-    # Wrapper reads the admin password from the secret, then execs docker-entrypoint.sh.
-    # Overriding entrypoint clears the image CMD, so it is set again.
-    entrypoint: ["/bin/sh", "/clingrove-rabbitmq/entrypoint.sh"]
-    command: ["rabbitmq-server"]
+    # Users (clingrove_admin + <svc>_svc), vhost 'clingrove' and permissions come from
+    # the definitions file, imported on every boot (CLG-78). With definitions loaded at
+    # boot the default guest user is not created.
     environment:
-      # Replaces guest as the default user; the password comes from the wrapper.
-      RABBITMQ_DEFAULT_USER: clingrove_admin
       TZ: UTC
-    secrets:
-      - mq_admin
     volumes:
       - clingrove_rabbitmq:/var/lib/rabbitmq
-      - ./config/rabbitmq:/clingrove-rabbitmq:ro
+      - ./config/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      # Rendered by `make rabbit-definitions` (gitignored, holds password hashes).
+      - ./generated/rabbitmq-definitions.json:/etc/rabbitmq/definitions.json:ro
     ports:
       - "127.0.0.1:5672:5672"
       - "127.0.0.1:15672:15672"
