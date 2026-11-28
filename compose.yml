@@ -7,10 +7,14 @@ networks:
 secrets:
   postgres_password:
     file: ./secrets/postgres_password
+  mq_admin:
+    file: ./secrets/mq_admin
 
 volumes:
   clingrove_pgdata:
     name: clingrove_pgdata
+  clingrove_rabbitmq:
+    name: clingrove_rabbitmq
 
 services:
   postgres:
@@ -61,3 +65,32 @@ services:
       interval: 5s
       retries: 10
       start_period: 10s
+
+  rabbitmq:
+    image: rabbitmq:4.4.1-management
+    restart: unless-stopped
+    # Node name is rabbit@<hostname>: keep it fixed so the volume is reused.
+    hostname: rabbitmq
+    # Wrapper reads the admin password from the secret, then execs docker-entrypoint.sh.
+    # Overriding entrypoint clears the image CMD, so it is set again.
+    entrypoint: ["/bin/sh", "/clingrove-rabbitmq/entrypoint.sh"]
+    command: ["rabbitmq-server"]
+    environment:
+      # Replaces guest as the default user; the password comes from the wrapper.
+      RABBITMQ_DEFAULT_USER: clingrove_admin
+      TZ: UTC
+    secrets:
+      - mq_admin
+    volumes:
+      - clingrove_rabbitmq:/var/lib/rabbitmq
+      - ./config/rabbitmq:/clingrove-rabbitmq:ro
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      retries: 10
+      start_period: 20s
