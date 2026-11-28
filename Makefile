@@ -1,9 +1,9 @@
-.PHONY: help init config lint gitleaks ci up down ps psql
+.PHONY: help init config lint gitleaks ci up down ps psql db-bootstrap
 
 LINT_PATHS := compose.yml .github/ $(wildcard config/)
 
 help: ## List targets
-	@grep -E '^[a-z]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
 
 init: ## Create missing secrets listed in secrets.manifest
 	@sh scripts/init-secrets.sh
@@ -34,3 +34,10 @@ ps: ## Show service status
 
 psql: ## Open psql as the postgres superuser
 	docker compose exec postgres psql -U postgres
+
+db-bootstrap: ## Re-run the DB bootstrap on the running postgres (idempotent)
+	@if [ -z "$$(docker compose ps -q --status running postgres 2>/dev/null)" ]; then \
+		echo "postgres is not running; start the stack first with: make up" >&2; \
+		exit 1; \
+	fi
+	MSYS_NO_PATHCONV=1 docker compose exec -T postgres /clingrove-db/bootstrap.sh
