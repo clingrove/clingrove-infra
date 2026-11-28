@@ -34,7 +34,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and on pu
 |------------|--------------------------------------------------------------------------------|
 | `compose`  | `make init` (generates throwaway secrets), then `docker compose config -q`     |
 | `lint`     | `yamllint` (config in `.yamllint`) on `compose.yml`, `.github/` and `config/`  |
-| `secrets`  | gitleaks on the full git history (config in `.gitleaks.toml`, default rules)   |
+| `secrets`  | gitleaks CLI (pinned, checksum-verified) on the full git history; config in `.gitleaks.toml` |
 
 Mark all three (`compose`, `lint`, `secrets`) as required status checks in the branch
 protection rule for `main`.
