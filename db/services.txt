@@ -1,0 +1,11 @@
+# Clingrove services: one key per line. Each key gets database clingrove_<key>.
+# Single source of the service list (terminology is merged into clinical).
+tenant_admin
+patient
+scheduling
+clinical
+billing
+document
+notification
+audit
+reporting
