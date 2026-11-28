@@ -46,6 +46,9 @@ services:
     volumes:
       # postgres 18+: PGDATA is /var/lib/postgresql/18/docker; mount the parent.
       - clingrove_pgdata:/var/lib/postgresql
+      # DB bootstrap (CLG-72), read-only. initdb scripts run only on an empty volume.
+      - ./db:/clingrove-db:ro
+      - ./db/initdb:/docker-entrypoint-initdb.d:ro
     ports:
       - "127.0.0.1:5432:5432"
     networks:

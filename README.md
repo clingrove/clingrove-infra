@@ -49,7 +49,7 @@ message if `gitleaks` is not installed).
 | `postgres` | `127.0.0.1:5432` | user `postgres`, password in `secrets/postgres_password` |
 
 PostgreSQL 18 (`postgres:18.7`), data in the named volume `clingrove_pgdata` (mounted at
-`/var/lib/postgresql`). One database per service is created by later tasks.
+`/var/lib/postgresql`). One database per service, see [Databases](#databases).
 
 ```sh
 make up     # docker compose up -d --wait
@@ -77,3 +77,49 @@ default `postgresql.conf` is not replaced).
 **Rule:** `log_statement` must stay `ddl`. Never set it to `mod` or `all`, and do not enable
 `log_min_duration_statement` or similar statement logging: data values (PHI) must never
 reach the logs.
+
+## Databases
+
+One database per service (HLD-001 §10.1). The service list lives in `db/services.txt`
+(one key per line, `#` comments) and is the single source: each key `<key>` gets the
+database `clingrove_<key>`.
+
+| Service key    | Database                 |
+|----------------|--------------------------|
+| `tenant_admin` | `clingrove_tenant_admin` |
+| `patient`      | `clingrove_patient`      |
+| `scheduling`   | `clingrove_scheduling`   |
+| `clinical`     | `clingrove_clinical`     |
+| `billing`      | `clingrove_billing`      |
+| `document`     | `clingrove_document`     |
+| `notification` | `clingrove_notification` |
+| `audit`        | `clingrove_audit`        |
+| `reporting`    | `clingrove_reporting`    |
+
+Terminology is part of `clinical`, so there is no separate terminology database.
+
+**Rule:** no service may use another service's database. Data from another service is
+read through that service's API or events, never by connecting to its database.
+
+Every database is created with `ENCODING 'UTF8' TEMPLATE template0`, and
+`REVOKE ALL ON DATABASE ... FROM PUBLIC` removes the default `CONNECT`/`TEMP` grants.
+Per-service roles follow in CLG-73.
+
+`db/bootstrap.sh` does this. It is idempotent: it creates only what is missing and is
+safe to run many times. `./db` is mounted read-only at `/clingrove-db`, and
+`db/initdb/10-bootstrap.sh` (in `/docker-entrypoint-initdb.d`) runs it.
+
+> **Note:** initdb scripts only run on an **empty volume** (first start, or after
+> `docker compose down -v`). After you change `db/services.txt` on an existing volume,
+> run the bootstrap by hand:
+
+```sh
+docker compose exec postgres /clingrove-db/bootstrap.sh
+```
+
+Check:
+
+```sql
+\l
+SELECT datname, datacl FROM pg_database WHERE datname LIKE 'clingrove_%';
+```
