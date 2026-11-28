@@ -36,9 +36,10 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and on pu
 | `lint`     | `yamllint` (config in `.yamllint`) on `compose.yml`, `.github/` and `config/`  |
 | `secrets`  | gitleaks CLI (pinned, checksum-verified) on the full git history; config in `.gitleaks.toml` |
 | `db-isolation` | `make init`, `docker compose up -d postgres --wait`, `make test-db`, always `docker compose down -v` (see [Tests](#tests)) |
+| `keycloak-smoke` | `make init`, `docker compose up -d postgres keycloak --wait`, `make test-keycloak`, always `docker compose down -v` (see [Tests](#tests)) |
 
-Mark all four (`compose`, `lint`, `secrets`, `db-isolation`) as required status checks in the branch
-protection rule for `main`.
+Mark all five (`compose`, `lint`, `secrets`, `db-isolation`, `keycloak-smoke`) as required status
+checks in the branch protection rule for `main`.
 
 Reproduce locally with `make ci` (needs `yamllint`; the gitleaks scan is skipped with a
 message if `gitleaks` is not installed).
@@ -243,3 +244,35 @@ list, wrapping around):
 Plus `keycloak` must not connect to `clingrove_patient`. `iso_probe` is dropped again by
 an exit trap. Each check prints `PASS`/`FAIL` with role and database; the script exits 1
 if any check fails. CI runs it in the `db-isolation` job on a fresh volume.
+
+### Keycloak persistence (`make test-keycloak`)
+
+`tests/keycloak-smoke.sh` proves Keycloak stores its data in PostgreSQL (database
+`keycloak`), not in the container. It runs from the host with `bash`, `curl` and `jq`
+against `http://127.0.0.1:8180` and needs postgres and keycloak running (`make up`):
+
+1. waits (max 120 s) until the `keycloak` container is healthy;
+2. gets an admin token (realm `master`, client `admin-cli`, user `kcadmin`, password from
+   `secrets/kc_admin`);
+3. creates realm `smoke-test` and checks it exists;
+4. `docker compose restart keycloak`, waits until healthy, gets a new token and checks
+   `smoke-test` still exists;
+5. deletes `smoke-test` (an exit trap also deletes it if a step fails).
+
+The password is passed to curl on stdin and the token via a mode-600 header file, so
+neither is printed or put in argv. CI runs it in the `keycloak-smoke` job on fresh volumes.
+
+## Troubleshooting
+
+### Keycloak is slow to start the first time
+
+`keycloak` waits for `postgres` to be healthy (`depends_on: condition: service_healthy`)
+and restarts unless stopped (`restart: unless-stopped`). On a fresh `clingrove_pgdata`
+volume Keycloak first builds its server and then creates its schema in the `keycloak`
+database, so the first start can take one to two minutes (longer on slow disks or on
+Docker Desktop for Windows/macOS). Its health check allows for this (`start_period` 30 s,
+then 20 retries every 10 s), so `make up` may wait on `keycloak` for a while: that is
+expected. If it never gets healthy, check `docker compose logs keycloak`. A
+`password authentication failed for user "keycloak"` error usually means
+`secrets/db_keycloak` changed after the volume was created; reset with
+`docker compose down -v` (this deletes all local data).
