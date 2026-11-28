@@ -49,6 +49,9 @@ services:
       # DB bootstrap (CLG-72), read-only. initdb scripts run only on an empty volume.
       - ./db:/clingrove-db:ro
       - ./db/initdb:/docker-entrypoint-initdb.d:ro
+      # Role passwords for the bootstrap (CLG-73), read-only. Dev-only bootstrap input;
+      # Swarm uses Docker secrets instead of this bind mount.
+      - ./secrets:/clingrove-secrets:ro
     ports:
       - "127.0.0.1:5432:5432"
     networks:

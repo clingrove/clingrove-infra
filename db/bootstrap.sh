@@ -8,10 +8,17 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVICES_FILE="${SERVICES_FILE:-$SCRIPT_DIR/services.txt}"
+SECRETS_DIR="${SECRETS_DIR:-/clingrove-secrets}"
 PGUSER="${POSTGRES_USER:-postgres}"
 
 psql_su() {
   psql -v ON_ERROR_STOP=1 -X -q -t -A -U "$PGUSER" -d postgres "$@"
+}
+
+psql_db() {
+  local db="$1"
+  shift
+  psql -v ON_ERROR_STOP=1 -X -q -t -A -U "$PGUSER" -d "$db" "$@"
 }
 
 read_services() {
@@ -45,13 +52,63 @@ create_database() {
   echo "database $db: revoked PUBLIC privileges"
 }
 
-# create_roles (CLG-73) and keycloak (CLG-74) are added here.
+# Per service three LOGIN roles (LLD-PLT-00 §9, ADR-001):
+#   <svc>_owner    owns schema public; Flyway (service and platform) runs as it
+#   <svc>_app      DML only, via default privileges from <svc>_owner
+#   <svc>_platform USAGE only; its table grants come from the platform Flyway
+# Passwords are read from $SECRETS_DIR/db_<role> by psql itself (\set with backticks),
+# so they never appear in argv or output. Statement logging is switched off for the
+# session that sets them, because log_statement=ddl would log CREATE/ALTER ROLE.
+ROLE_ATTRS="LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT"
+
+set_role() {
+  local role="$1" pwfile="$SECRETS_DIR/db_$1"
+  if [[ ! -r "$pwfile" || ! -s "$pwfile" ]]; then
+    echo "bootstrap: missing or empty secret $pwfile (run make init)" >&2
+    exit 1
+  fi
+  psql_su <<SQL
+SET log_statement = 'none';
+SET log_min_error_statement = 'panic';
+\set pw \`cat '$pwfile'\`
+SELECT NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '$role') AS missing \gset
+\if :missing
+CREATE ROLE $role $ROLE_ATTRS;
+\endif
+ALTER ROLE $role WITH $ROLE_ATTRS PASSWORD :'pw';
+\unset pw
+SQL
+  echo "role $role: ok"
+}
+
+create_roles() {
+  local key="$1" db="clingrove_$1"
+  local owner="${key}_owner" app="${key}_app" platform="${key}_platform"
+  set_role "$owner"
+  set_role "$app"
+  set_role "$platform"
+  psql_su -c "GRANT CONNECT ON DATABASE $db TO $owner, $app, $platform"
+  psql_db "$db" <<SQL
+ALTER SCHEMA public OWNER TO $owner;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public FROM $app, $platform;
+GRANT USAGE ON SCHEMA public TO $app, $platform;
+ALTER DEFAULT PRIVILEGES FOR ROLE $owner IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO $app;
+ALTER DEFAULT PRIVILEGES FOR ROLE $owner IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO $app;
+SQL
+  echo "database $db: roles and schema privileges applied"
+}
+
+# keycloak (CLG-74) is added here.
 
 main() {
   read_services
   local key
   for key in "${SERVICES[@]}"; do
     create_database "$key"
+    create_roles "$key"
   done
   echo "bootstrap: done (${#SERVICES[@]} services)"
 }

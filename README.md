@@ -103,7 +103,27 @@ read through that service's API or events, never by connecting to its database.
 
 Every database is created with `ENCODING 'UTF8' TEMPLATE template0`, and
 `REVOKE ALL ON DATABASE ... FROM PUBLIC` removes the default `CONNECT`/`TEMP` grants.
-Per-service roles follow in CLG-73.
+
+### Roles
+
+Each service key `<svc>` gets three LOGIN roles (LLD-PLT-00 §9, ADR-001). All of them are
+`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT`, and
+`CREATE` on schema `public` is revoked from `PUBLIC` in every service database.
+
+| Role             | May do in `clingrove_<svc>`                                                                 |
+|------------------|---------------------------------------------------------------------------------------------|
+| `<svc>_owner`    | `CONNECT`; owns schema `public`, so it creates and owns all tables. Flyway (service and platform) runs as this role. |
+| `<svc>_app`      | `CONNECT`, `USAGE` on `public`; `SELECT/INSERT/UPDATE/DELETE` on tables and `USAGE/SELECT` on sequences created by `<svc>_owner` (default privileges). No `CREATE`, never owns tables. The runtime connection of the service. |
+| `<svc>_platform` | `CONNECT`, `USAGE` on `public` only. Its grants on `outbox_event`, `processed_event` and `idempotency_key` come from the platform Flyway. |
+
+audit-service narrows `audit_app` to `INSERT` only in its own Flyway.
+
+Passwords come from `secrets/db_<svc>_owner`, `secrets/db_<svc>_app` and
+`secrets/db_<svc>_platform` (listed in `secrets.manifest`, created by `make init`). In dev,
+`./secrets` is mounted read-only at `/clingrove-secrets`; Swarm uses Docker secrets instead.
+The bootstrap reads each password inside psql and turns statement logging off for that
+session, so passwords never reach output or logs. Re-running it resets passwords and
+attributes and re-applies all grants.
 
 `db/bootstrap.sh` does this. It is idempotent: it creates only what is missing and is
 safe to run many times. `./db` is mounted read-only at `/clingrove-db`, and
@@ -122,4 +142,6 @@ Check:
 ```sql
 \l
 SELECT datname, datacl FROM pg_database WHERE datname LIKE 'clingrove_%';
+SELECT rolname, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole FROM pg_roles
+ WHERE rolname LIKE '%\_owner' OR rolname LIKE '%\_app' OR rolname LIKE '%\_platform';
 ```
