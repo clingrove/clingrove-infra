@@ -152,7 +152,7 @@ services:
       - clingrove_loki:/loki
       - ./config/loki/loki.yaml:/etc/loki/loki.yaml:ro
     # No published port: Alloy and Grafana reach it at http://loki:3100.
-    networks:
-      - internal
     # No healthcheck: the image is distroless (no shell, wget or curl), so /ready cannot be
     # probed from inside. Check it from the network instead, see README "Observability".
+    networks:
+      - internal
