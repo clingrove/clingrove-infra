@@ -136,12 +136,32 @@ safe to run many times. `./db` is mounted read-only at `/clingrove-db`, and
 `db/initdb/10-bootstrap.sh` (in `/docker-entrypoint-initdb.d`) runs it.
 
 > **Note:** initdb scripts only run on an **empty volume** (first start, or after
-> `docker compose down -v`). After you change `db/services.txt` on an existing volume,
-> run the bootstrap by hand:
+> `docker compose down -v`). On an existing volume, run the bootstrap by hand.
+
+### Re-running the bootstrap
 
 ```sh
-docker compose exec postgres /clingrove-db/bootstrap.sh
+make init          # create any new secrets first
+make db-bootstrap  # needs a running stack (make up)
 ```
+
+`make db-bootstrap` runs the same `db/bootstrap.sh` inside the running postgres container
+(`docker compose exec -T postgres /clingrove-db/bootstrap.sh`). Run it when:
+
+- **a service is added** to `db/services.txt` (also add its `db_<svc>_*` lines to
+  `secrets.manifest`, then `make init`);
+- **grants changed** in `db/bootstrap.sh`;
+- **a dev password was rotated** (changed a file in `secrets/`).
+
+It never drops or recreates a database or role and never changes data: missing databases
+and roles are created, existing ones are kept, and passwords, role attributes and grants
+are re-applied. It ends with a summary, for example:
+
+```text
+bootstrap: done (9 services): databases created 0/kept 10, roles created 0/updated 28
+```
+
+To start from zero (empty volume, initdb runs again), use `make reset` (later task).
 
 Check:
 

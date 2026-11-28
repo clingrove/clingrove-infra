@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
 # Clingrove database bootstrap: one database per service (HLD-001 §10.1).
-# Idempotent: safe to run many times; creates only what is missing.
+# Idempotent: safe to run many times. Every CREATE is guarded by an existence check;
+# nothing is ever dropped or recreated and no data is changed. Passwords, role
+# attributes and grants are re-applied on every run.
 # Runs as the superuser over the local socket, inside the postgres container:
 #   - automatically from /docker-entrypoint-initdb.d on an empty volume
-#   - manually: docker compose exec postgres /clingrove-db/bootstrap.sh
+#   - manually: make db-bootstrap (docker compose exec -T postgres /clingrove-db/bootstrap.sh)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVICES_FILE="${SERVICES_FILE:-$SCRIPT_DIR/services.txt}"
 SECRETS_DIR="${SECRETS_DIR:-/clingrove-secrets}"
 PGUSER="${POSTGRES_USER:-postgres}"
+
+DB_CREATED=0
+DB_KEPT=0
+ROLE_CREATED=0
+ROLE_UPDATED=0
 
 psql_su() {
   psql -v ON_ERROR_STOP=1 -X -q -t -A -U "$PGUSER" -d postgres "$@"
@@ -43,9 +50,11 @@ read_services() {
 create_database() {
   local key="$1" db="clingrove_$1"
   if [[ "$(psql_su -c "SELECT 1 FROM pg_database WHERE datname = '$db'")" == "1" ]]; then
+    DB_KEPT=$((DB_KEPT + 1))
     echo "database $db: exists"
   else
     psql_su -c "CREATE DATABASE $db ENCODING 'UTF8' TEMPLATE template0"
+    DB_CREATED=$((DB_CREATED + 1))
     echo "database $db: created"
   fi
   psql_su -c "REVOKE ALL ON DATABASE $db FROM PUBLIC"
@@ -67,18 +76,28 @@ set_role() {
     echo "bootstrap: missing or empty secret $pwfile (run make init)" >&2
     exit 1
   fi
-  psql_su <<SQL
+  local result
+  result="$(psql_su <<SQL
 SET log_statement = 'none';
 SET log_min_error_statement = 'panic';
 \set pw \`cat '$pwfile'\`
 SELECT NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '$role') AS missing \gset
 \if :missing
 CREATE ROLE $role $attrs;
+\echo created
+\else
+\echo updated
 \endif
 ALTER ROLE $role WITH $attrs PASSWORD :'pw';
 \unset pw
 SQL
-  echo "role $role: ok"
+)"
+  if [[ "$result" == "created" ]]; then
+    ROLE_CREATED=$((ROLE_CREATED + 1))
+  else
+    ROLE_UPDATED=$((ROLE_UPDATED + 1))
+  fi
+  echo "role $role: $result"
 }
 
 create_roles() {
@@ -110,9 +129,11 @@ create_keycloak() {
   set_role "$role" "$KEYCLOAK_ATTRS"
   if [[ "$(psql_su -c "SELECT 1 FROM pg_database WHERE datname = '$db'")" == "1" ]]; then
     psql_su -c "ALTER DATABASE $db OWNER TO $role"
+    DB_KEPT=$((DB_KEPT + 1))
     echo "database $db: exists"
   else
     psql_su -c "CREATE DATABASE $db OWNER $role ENCODING 'UTF8' TEMPLATE template0"
+    DB_CREATED=$((DB_CREATED + 1))
     echo "database $db: created"
   fi
   psql_su -c "REVOKE ALL ON DATABASE $db FROM PUBLIC"
@@ -128,7 +149,9 @@ main() {
     create_roles "$key"
   done
   create_keycloak
-  echo "bootstrap: done (${#SERVICES[@]} services)"
+  echo "bootstrap: done (${#SERVICES[@]} services):" \
+    "databases created $DB_CREATED/kept $DB_KEPT," \
+    "roles created $ROLE_CREATED/updated $ROLE_UPDATED"
 }
 
 main "$@"
