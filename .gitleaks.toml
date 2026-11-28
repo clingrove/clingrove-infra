@@ -1,0 +1,19 @@
+# gitleaks config: default rules plus a minimal allowlist.
+title = "clingrove-infra"
+
+[extend]
+useDefault = true
+
+# The default generic-api-key rule skips low-entropy values such as
+# password="Xk29aaPq81mZ"; catch any literal password assignment instead.
+# Values starting with $ (env interpolation) are ignored; *_FILE keys don't match.
+[[rules]]
+id = "password-assignment"
+description = "Hard-coded password assignment"
+regex = '''(?i)(?:password|passwd|pwd)["']?\s*[:=]\s*["']?([^\s"'$]{8,})'''
+secretGroup = 1
+keywords = ["password", "passwd", "pwd"]
+
+[allowlist]
+description = "secrets.manifest holds secret names only, never values"
+paths = ['''^secrets\.manifest$''']

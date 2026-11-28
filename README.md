@@ -8,6 +8,7 @@ Local Docker Compose dev stack for Clingrove, a multi-tenant EMR. One Compose fi
 - Docker with Compose v2 (`docker compose`)
 - make
 - openssl (optional; the secrets script falls back to `/dev/urandom`)
+- yamllint and gitleaks (only for `make ci`; gitleaks is optional)
 
 ## Quick start
 
@@ -24,6 +25,22 @@ make help     # list targets
 - `secrets/` is gitignored. Never commit secrets, and never put secret values in `compose.yml`,
   `.env` files or scripts.
 - Host ports bind to `127.0.0.1` only. Images use exact pinned tags, never `latest`.
+
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`:
+
+| Check      | What it does                                                                   |
+|------------|--------------------------------------------------------------------------------|
+| `compose`  | `make init` (generates throwaway secrets), then `docker compose config -q`     |
+| `lint`     | `yamllint` (config in `.yamllint`) on `compose.yml`, `.github/` and `config/`  |
+| `secrets`  | gitleaks on the full git history (config in `.gitleaks.toml`, default rules)   |
+
+Mark all three (`compose`, `lint`, `secrets`) as required status checks in the branch
+protection rule for `main`.
+
+Reproduce locally with `make ci` (needs `yamllint`; the gitleaks scan is skipped with a
+message if `gitleaks` is not installed).
 
 ## Services
 
