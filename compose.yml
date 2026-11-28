@@ -17,6 +17,8 @@ volumes:
     name: clingrove_pgdata
   clingrove_rabbitmq:
     name: clingrove_rabbitmq
+  clingrove_loki:
+    name: clingrove_loki
 
 services:
   postgres:
@@ -138,3 +140,19 @@ services:
       interval: 10s
       retries: 20
       start_period: 30s
+
+  loki:
+    image: grafana/loki:3.7.11
+    restart: unless-stopped
+    # Observability profile only (CLG-81): `make up-obs`. `make up` does not start it.
+    profiles: [observability]
+    # Single binary, all components in one process.
+    command: ["-config.file=/etc/loki/loki.yaml", "-target=all"]
+    volumes:
+      - clingrove_loki:/loki
+      - ./config/loki/loki.yaml:/etc/loki/loki.yaml:ro
+    # No published port: Alloy and Grafana reach it at http://loki:3100.
+    # No healthcheck: the image is distroless (no shell, wget or curl), so /ready cannot be
+    # probed from inside. Check it from the network instead, see README "Observability".
+    networks:
+      - internal

@@ -51,6 +51,7 @@ message if `gitleaks` is not installed).
 | `postgres` | `127.0.0.1:5432` | user `postgres`, password in `secrets/postgres_password` |
 | `rabbitmq` | `127.0.0.1:5672` (AMQP), `127.0.0.1:15672` (management UI) | user `clingrove_admin`, password in `secrets/mq_admin` |
 | `keycloak` | `127.0.0.1:8180` (admin console; management port 9000 not published) | user `kcadmin`, password in `secrets/kc_admin` |
+| `loki`     | none (internal `http://loki:3100`; `observability` profile only) | none (`auth_enabled: false`, dev only) |
 
 RabbitMQ 4 (`rabbitmq:4.4.1-management`), data in the named volume `clingrove_rabbitmq`
 (mounted at `/var/lib/rabbitmq`). Users, vhost and permissions come from a definitions
@@ -65,6 +66,42 @@ make psql   # psql as postgres
 make ps     # status
 make down   # stop (data is kept)
 ```
+
+## Observability
+
+Logs pipeline (HLD-001 section 8.4, D-13): Grafana Alloy -> Loki -> Grafana. It runs only
+with the `observability` profile; `make up` does not start it.
+
+```sh
+make up-obs      # docker compose --profile observability up -d --wait
+make loki-ready  # wait until Loki's /ready answers "ready"
+make down        # stops all profiles, observability included
+```
+
+What runs:
+
+- `loki` (`grafana/loki:3.7.11`), single binary (`-target=all`), config
+  `config/loki/loki.yaml` mounted read-only. No host port: Alloy and Grafana reach it on the
+  `internal` network at `http://loki:3100`.
+- Storage: filesystem on the named volume `clingrove_loki` (mounted at `/loki`), schema
+  `tsdb` / `v13`, 24h index period.
+- Retention: **7 days** (`retention_period: 168h`, applied by the compactor).
+- `auth_enabled: false` is dev only; staging/prod run with auth.
+
+Readiness check: the Loki image is distroless (no shell, `wget` or `curl`), so
+`docker compose exec loki wget ...` cannot work and the service has no compose healthcheck
+(`--wait` only waits for it to be running). `make loki-ready` probes `/ready` from a
+throwaway `curlimages/curl` container on the `internal` network and retries for up to
+~60s (Loki waits 15s after start before it reports ready):
+
+```sh
+docker run --rm --network clingrove_internal curlimages/curl:8.17.0   -sf --retry 30 --retry-delay 2 --retry-all-errors http://loki:3100/ready   # -> ready
+```
+
+**No PHI in logs.** Log lines must never carry patient data (names, identifiers, clinical
+values, free text from records). Labels stay low-cardinality (service, level, env);
+`correlationId` and `orgId` go into structured metadata (`allow_structured_metadata: true`),
+never into labels.
 
 ## RabbitMQ vhost and users
 

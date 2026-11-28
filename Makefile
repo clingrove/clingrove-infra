@@ -1,4 +1,4 @@
-.PHONY: help init config lint gitleaks ci rabbit-definitions up down ps psql db-bootstrap test-db test-keycloak
+.PHONY: help init config lint gitleaks ci rabbit-definitions up down up-obs loki-ready ps psql db-bootstrap test-db test-keycloak
 
 LINT_PATHS := compose.yml .github/ $(wildcard config/)
 
@@ -29,8 +29,14 @@ rabbit-definitions: ## Render generated/rabbitmq-definitions.json from services.
 up: rabbit-definitions ## Start the stack and wait until healthy
 	docker compose up -d --wait
 
-down: ## Stop the stack (volumes are kept)
-	docker compose down
+up-obs: rabbit-definitions ## Start the stack plus the observability profile (Loki)
+	docker compose --profile observability up -d --wait
+
+down: ## Stop the stack, all profiles included (volumes are kept)
+	docker compose --profile observability down
+
+loki-ready: ## Wait for Loki /ready (checked from the internal network; the image has no wget)
+	docker run --rm --network clingrove_internal curlimages/curl:8.17.0 -sf --retry 30 --retry-delay 2 --retry-all-errors http://loki:3100/ready
 
 ps: ## Show service status
 	docker compose ps
