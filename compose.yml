@@ -1,0 +1,7 @@
+name: clingrove
+
+networks:
+  edge: {}
+  internal: {}
+
+services: {}

@@ -1,3 +1,30 @@
 # clingrove-infra
 
-Infrastructure for Clingrove.
+Local Docker Compose dev stack for Clingrove, a multi-tenant EMR. One Compose file
+(`compose.yml`, project name `clingrove`) with two networks: `edge` and `internal`.
+
+## Prerequisites
+
+- Docker with Compose v2 (`docker compose`)
+- make
+- openssl (optional; the secrets script falls back to `/dev/urandom`)
+
+## Quick start
+
+```sh
+make init     # create missing secrets listed in secrets.manifest
+make config   # validate compose.yml
+make help     # list targets
+```
+
+## Secrets
+
+- Secret names are listed in `secrets.manifest`, one per line (`[a-z0-9_]+`, `#` comments allowed).
+- `make init` writes a 32-char random value to `secrets/<name>` for each missing name and keeps existing files.
+- `secrets/` is gitignored. Never commit secrets, and never put secret values in `compose.yml`,
+  `.env` files or scripts.
+- Host ports bind to `127.0.0.1` only. Images use exact pinned tags, never `latest`.
+
+## Services
+
+None yet; later tasks add them here.
