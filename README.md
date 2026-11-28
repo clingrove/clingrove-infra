@@ -51,9 +51,8 @@ message if `gitleaks` is not installed).
 | `rabbitmq` | `127.0.0.1:5672` (AMQP), `127.0.0.1:15672` (management UI) | user `clingrove_admin`, password in `secrets/mq_admin` |
 
 RabbitMQ 4 (`rabbitmq:4.4.1-management`), data in the named volume `clingrove_rabbitmq`
-(mounted at `/var/lib/rabbitmq`). The guest user does not exist. The admin password is
-set only on first boot of an empty volume; after changing `secrets/mq_admin`, remove the
-volume (`docker volume rm clingrove_rabbitmq`) to apply it.
+(mounted at `/var/lib/rabbitmq`). Users, vhost and permissions come from a definitions
+file, see [RabbitMQ vhost and users](#rabbitmq-vhost-and-users).
 
 PostgreSQL 18 (`postgres:18.7`), data in the named volume `clingrove_pgdata` (mounted at
 `/var/lib/postgresql`). One database per service, see [Databases](#databases).
@@ -64,6 +63,44 @@ make psql   # psql as postgres
 make ps     # status
 make down   # stop (data is kept)
 ```
+
+## RabbitMQ vhost and users
+
+`make rabbit-definitions` (run by `make up`) executes `scripts/render-rabbitmq-definitions.sh`
+(bash + openssl). It reads `db/services.txt` and `secrets/mq_*` and writes
+`generated/rabbitmq-definitions.json` (gitignored, mode 600, never committed) with users,
+vhosts and permissions only. Passwords are stored as `rabbit_password_hashing_sha256`
+hashes (`base64(salt4 + sha256(salt4 + password))`) and never printed.
+
+`config/rabbitmq/rabbitmq.conf` sets `load_definitions = /etc/rabbitmq/definitions.json`
+(image defaults otherwise kept); both files are mounted read-only. The definitions are
+imported on every boot, so after changing a `secrets/mq_*` file run `make up` and
+`docker compose restart rabbitmq`; the volume does not need to be removed. Because the
+definitions create `clingrove_admin`, the CLG-77 entrypoint wrapper and
+`RABBITMQ_DEFAULT_USER` were removed. With definitions loaded at boot, RabbitMQ creates
+neither the `guest` user nor the `/` vhost on a new volume (an older volume may still have `/`).
+
+| Vhost       | Metadata                       | Used by              |
+|-------------|--------------------------------|----------------------|
+| `clingrove` | `default_queue_type`: `quorum` | all services         |
+| `/`         | -                              | not used by services |
+
+| User              | Tags            | Permissions on `clingrove` (configure / write / read) | Password           |
+|-------------------|-----------------|-------------------------------------------------------|--------------------|
+| `clingrove_admin` | `administrator` | `.*` / `.*` / `.*`                                    | `secrets/mq_admin` |
+| `<svc>_svc`       | none            | `.*` / `.*` / `.*`                                    | `secrets/mq_<svc>` |
+
+One `<svc>_svc` user per key in `db/services.txt` (`tenant_admin_svc`, `patient_svc`,
+`scheduling_svc`, `clinical_svc`, `billing_svc`, `document_svc`, `notification_svc`,
+`audit_svc`, `reporting_svc`): 10 users in total. Service users have no permissions on any
+other vhost; per-exchange narrowing comes later with the event catalog. The file holds no
+exchanges, queues, bindings or policies: each publishing service declares its own exchange
+and consumers declare their queues (HLD-001 §7.2, LLD-PLT-04 G-15). A queue declared
+without arguments in `clingrove` is a quorum queue. When `db/services.txt` changes, add the
+matching `mq_<svc>` lines to `secrets.manifest`.
+
+On a Linux host the container's `rabbitmq` user (uid 999) cannot read the mode-600 file;
+run `chmod a+r generated/rabbitmq-definitions.json` there (dev only).
 
 ## PostgreSQL settings
 
