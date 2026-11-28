@@ -38,6 +38,8 @@ limits_config:
   retention_period: 168h
   # correlationId / orgId go into structured metadata, never into labels.
   allow_structured_metadata: true
+  # No automatic service_name label: labels are only service, container, env, level (CLG-82).
+  discover_service_name: []
 
 compactor:
   working_directory: /loki/compactor
