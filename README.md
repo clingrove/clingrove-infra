@@ -13,10 +13,19 @@ Local Docker Compose dev stack for Clingrove, a multi-tenant EMR. One Compose fi
 ## Quick start
 
 ```sh
+make doctor   # check tools (docker, compose v2, make, openssl, jq, curl) and ports
 make init     # create missing secrets listed in secrets.manifest
-make config   # validate compose.yml
-make help     # list targets
+make up       # start postgres, rabbitmq, keycloak (fails with 'run: make init' if secrets are missing)
+make up-obs   # same plus loki, alloy, grafana
+make test     # test-db + test-keycloak against the running stack
+make logs     # follow logs; one service: make logs s=keycloak
+make down     # stop all profiles (data is kept)
+make reset    # DESTRUCTIVE: down -v for all profiles after typing 'yes' (secrets/ is kept)
+make help     # list every target (default)
 ```
+
+`make` is the only documented entry point; targets wrap `docker compose`. In CI, skip the
+`make reset` prompt with `RESET_CONFIRM=yes make reset`.
 
 ## Secrets
 
@@ -282,7 +291,7 @@ are re-applied. It ends with a summary, for example:
 bootstrap: done (9 services): databases created 0/kept 10, roles created 0/updated 28
 ```
 
-To start from zero (empty volume, initdb runs again), use `make reset` (later task).
+To start from zero (empty volume, initdb runs again), use `make reset` (asks you to type `yes`; `secrets/` is kept).
 
 Check:
 
