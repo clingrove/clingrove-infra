@@ -49,6 +49,7 @@ message if `gitleaks` is not installed).
 |------------|------------------|------------------------------------------------------|
 | `postgres` | `127.0.0.1:5432` | user `postgres`, password in `secrets/postgres_password` |
 | `rabbitmq` | `127.0.0.1:5672` (AMQP), `127.0.0.1:15672` (management UI) | user `clingrove_admin`, password in `secrets/mq_admin` |
+| `keycloak` | `127.0.0.1:8180` (admin console; management port 9000 not published) | user `kcadmin`, password in `secrets/kc_admin` |
 
 RabbitMQ 4 (`rabbitmq:4.4.1-management`), data in the named volume `clingrove_rabbitmq`
 (mounted at `/var/lib/rabbitmq`). Users, vhost and permissions come from a definitions
