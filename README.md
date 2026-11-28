@@ -52,6 +52,7 @@ message if `gitleaks` is not installed).
 | `rabbitmq` | `127.0.0.1:5672` (AMQP), `127.0.0.1:15672` (management UI) | user `clingrove_admin`, password in `secrets/mq_admin` |
 | `keycloak` | `127.0.0.1:8180` (admin console; management port 9000 not published) | user `kcadmin`, password in `secrets/kc_admin` |
 | `loki`     | none (internal `http://loki:3100`; `observability` profile only) | none (`auth_enabled: false`, dev only) |
+| `grafana`  | `127.0.0.1:3000` (`observability` profile only) | user `admin`, password in `secrets/grafana_admin` |
 
 RabbitMQ 4 (`rabbitmq:4.4.1-management`), data in the named volume `clingrove_rabbitmq`
 (mounted at `/var/lib/rabbitmq`). Users, vhost and permissions come from a definitions
@@ -116,6 +117,19 @@ projects are never read. Lines are pushed to `http://loki:3100/loki/api/v1/push`
 `correlationId` and `orgId` are **never** labels: query them as structured metadata,
 e.g. `{service="patient"} | correlationId="<id>"`. Loki's automatic `service_name` label
 is turned off (`discover_service_name: []`).
+
+- `grafana` (`grafana/grafana:13.3.2`) at <http://127.0.0.1:3000> (loopback only), data on
+  the named volume `clingrove_grafana`. Log in as `admin` with the password in
+  `secrets/grafana_admin` (created by `make init`). Anonymous access and sign-up are off;
+  unauthenticated API calls get `401`.
+- Everything is provisioned from files, read-only: datasource `Loki` (uid `loki`,
+  `http://loki:3100`, default) from `config/grafana/provisioning/datasources/loki.yaml`, and
+  the dashboard **Clingrove · Logs by service** (folder `Clingrove`) from
+  `config/grafana/dashboards/logs-by-service.json`. UI edits to it are not saved; change the
+  JSON file instead (reloaded every 30s).
+- Dashboard variables: `service` (multi, All), `level` (ERROR/WARN/INFO/DEBUG, All),
+  `search` (regex line filter) and `correlationId` (structured metadata filter, ignored
+  while empty). Panels: log volume by service, and the logs.
 
 **Docker socket warning.** Alloy mounts `/var/run/docker.sock` read-only to discover and
 tail containers. Even read-only, access to the socket is root-equivalent on the host
