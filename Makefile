@@ -1,15 +1,31 @@
-.PHONY: help init config lint gitleaks ci rabbit-definitions up down up-obs loki-ready ps psql db-bootstrap test-db test-keycloak
+.DEFAULT_GOAL := help
 
-LINT_PATHS := compose.yml .github/ $(wildcard config/)
+COMPOSE     := docker compose
+COMPOSE_ALL := $(COMPOSE) --profile observability
+LINT_PATHS  := compose.yml .github/ $(wildcard config/)
 
-help: ## List targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
+.PHONY: help init check-secrets config lint gitleaks ci doctor rabbit-definitions \
+	up up-obs down reset logs loki-ready ps psql db-bootstrap test-db test-keycloak test
+
+help: ## List targets (default)
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
+
+# --- Setup and checks -------------------------------------------------------------------
 
 init: ## Create missing secrets listed in secrets.manifest
 	@sh scripts/init-secrets.sh
 
+check-secrets: ## Fail if a secret from secrets.manifest is missing or empty
+	@missing=$$(tr -d '\r' < secrets.manifest | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//' \
+		| grep -vE '^(#|$$)' | while read -r n; do [ -s "secrets/$$n" ] || echo "$$n"; done); \
+	if [ -n "$$missing" ]; then \
+		echo "missing secrets: $$(echo $$missing)" >&2; \
+		echo "run: make init" >&2; \
+		exit 1; \
+	fi
+
 config: ## Validate compose.yml
-	docker compose config -q
+	$(COMPOSE) config -q
 
 lint: ## Lint YAML (compose.yml, .github/, config/)
 	yamllint -s $(LINT_PATHS)
@@ -23,36 +39,62 @@ gitleaks: ## Scan git history for secrets (skipped if gitleaks is not installed)
 
 ci: init config lint gitleaks ## Run the CI checks locally
 
-rabbit-definitions: ## Render generated/rabbitmq-definitions.json from services.txt and secrets
+doctor: ## Check tools (docker, compose v2, make, openssl, jq, curl) and free ports
+	@bash scripts/doctor.sh
+
+# --- Stack lifecycle --------------------------------------------------------------------
+
+rabbit-definitions: check-secrets ## Render generated/rabbitmq-definitions.json from services.txt and secrets
 	@bash scripts/render-rabbitmq-definitions.sh
 
-up: rabbit-definitions ## Start the stack and wait until healthy
-	docker compose up -d --wait
+up: rabbit-definitions ## Start postgres, rabbitmq, keycloak and wait until healthy
+	$(COMPOSE) up -d --wait
 
-up-obs: rabbit-definitions ## Start the stack plus the observability profile (Loki, Alloy, Grafana)
-	docker compose --profile observability up -d --wait
+up-obs: rabbit-definitions ## Start the stack plus observability (Loki, Alloy, Grafana)
+	$(COMPOSE_ALL) up -d --wait
 
 down: ## Stop the stack, all profiles included (volumes are kept)
-	docker compose --profile observability down
+	$(COMPOSE_ALL) down
+
+reset: ## DESTRUCTIVE: stop all profiles and delete volumes (asks 'yes'; CI: RESET_CONFIRM=yes)
+	@confirm="$(RESET_CONFIRM)"; \
+	if [ "$$confirm" != "yes" ]; then \
+		printf 'This deletes all stack volumes (postgres, rabbitmq, keycloak, loki, grafana data).\n'; \
+		printf 'secrets/ is kept. Type yes to continue: '; \
+		read -r confirm || confirm=""; \
+	fi; \
+	if [ "$$confirm" != "yes" ]; then \
+		echo "reset aborted; nothing changed"; \
+		exit 1; \
+	fi
+	$(COMPOSE_ALL) down -v
+	@echo "reset done; secrets/ kept. Start again with: make up"
+
+logs: ## Follow logs of all services, or one with s=<service>
+	$(COMPOSE_ALL) logs -f $(s)
 
 loki-ready: ## Wait for Loki /ready (checked from the internal network; the image has no wget)
 	docker run --rm --network clingrove_internal curlimages/curl:8.17.0 -sf --retry 30 --retry-delay 2 --retry-all-errors http://loki:3100/ready
 
-ps: ## Show service status
-	docker compose ps
+ps: ## Show service status (all profiles)
+	$(COMPOSE_ALL) ps
 
 psql: ## Open psql as the postgres superuser
-	docker compose exec postgres psql -U postgres
+	$(COMPOSE) exec postgres psql -U postgres
 
 db-bootstrap: ## Re-run the DB bootstrap on the running postgres (idempotent)
-	@if [ -z "$$(docker compose ps -q --status running postgres 2>/dev/null)" ]; then \
+	@if [ -z "$$($(COMPOSE) ps -q --status running postgres 2>/dev/null)" ]; then \
 		echo "postgres is not running; start the stack first with: make up" >&2; \
 		exit 1; \
 	fi
-	MSYS_NO_PATHCONV=1 docker compose exec -T postgres /clingrove-db/bootstrap.sh
+	MSYS_NO_PATHCONV=1 $(COMPOSE) exec -T postgres /clingrove-db/bootstrap.sh
+
+# --- Tests ------------------------------------------------------------------------------
 
 test-db: ## Run the DB isolation test against the running postgres (tests/db-isolation.sh)
 	@bash tests/db-isolation.sh
 
 test-keycloak: ## Run the Keycloak persistence smoke test against the running stack (tests/keycloak-smoke.sh)
 	@bash tests/keycloak-smoke.sh
+
+test: test-db test-keycloak ## Run all stack tests (test-db, test-keycloak)
