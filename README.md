@@ -44,4 +44,16 @@ message if `gitleaks` is not installed).
 
 ## Services
 
-None yet; later tasks add them here.
+| Service    | Host port        | Credentials                                          |
+|------------|------------------|------------------------------------------------------|
+| `postgres` | `127.0.0.1:5432` | user `postgres`, password in `secrets/postgres_password` |
+
+PostgreSQL 18 (`postgres:18.7`), data in the named volume `clingrove_pgdata` (mounted at
+`/var/lib/postgresql`). One database per service is created by later tasks.
+
+```sh
+make up     # docker compose up -d --wait
+make psql   # psql as postgres
+make ps     # status
+make down   # stop (data is kept)
+```

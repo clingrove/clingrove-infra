@@ -4,4 +4,33 @@ networks:
   edge: {}
   internal: {}
 
-services: {}
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password
+
+volumes:
+  clingrove_pgdata:
+    name: clingrove_pgdata
+
+services:
+  postgres:
+    image: postgres:18.7
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      TZ: UTC
+    secrets:
+      - postgres_password
+    volumes:
+      # postgres 18+: PGDATA is /var/lib/postgresql/18/docker; mount the parent.
+      - clingrove_pgdata:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:5432:5432"
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 10
+      start_period: 10s
