@@ -50,3 +50,25 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: gitleaks (full history)
         run: gitleaks git --config .gitleaks.toml --redact --verbose --no-banner .
+
+  db-isolation:
+    name: db-isolation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Generate secrets
+        # Throwaway CI secrets: make them readable by the container's postgres user
+        # (uid 999), which runs the bootstrap from /docker-entrypoint-initdb.d.
+        run: |
+          make init
+          chmod -R a+rX secrets
+      - name: Start postgres
+        run: docker compose up -d postgres --wait
+      - name: DB isolation test
+        run: make test-db
+      - name: Postgres logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail 200 postgres
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

@@ -35,8 +35,9 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and on pu
 | `compose`  | `make init` (generates throwaway secrets), then `docker compose config -q`     |
 | `lint`     | `yamllint` (config in `.yamllint`) on `compose.yml`, `.github/` and `config/`  |
 | `secrets`  | gitleaks CLI (pinned, checksum-verified) on the full git history; config in `.gitleaks.toml` |
+| `db-isolation` | `make init`, `docker compose up -d postgres --wait`, `make test-db`, always `docker compose down -v` (see [Tests](#tests)) |
 
-Mark all three (`compose`, `lint`, `secrets`) as required status checks in the branch
+Mark all four (`compose`, `lint`, `secrets`, `db-isolation`) as required status checks in the branch
 protection rule for `main`.
 
 Reproduce locally with `make ci` (needs `yamllint`; the gitleaks scan is skipped with a
@@ -171,3 +172,30 @@ SELECT datname, datacl FROM pg_database WHERE datname LIKE 'clingrove_%';
 SELECT rolname, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole FROM pg_roles
  WHERE rolname LIKE '%\_owner' OR rolname LIKE '%\_app' OR rolname LIKE '%\_platform';
 ```
+
+## Tests
+
+### DB isolation (`make test-db`)
+
+`tests/db-isolation.sh` checks the roles and grants the bootstrap creates (LLD-PLT-00 §9,
+PLT-00-T3). It needs a running postgres (`make up`) and runs every check inside the
+container via `docker compose exec`, connecting over TCP **as the service role itself**
+with its password from `secrets/` (never printed, never in argv). The `postgres`
+superuser is not used.
+
+For every key `<svc>` in `db/services.txt` (the "other" database is the next key in the
+list, wrapping around):
+
+| Check | Expected |
+|-------|----------|
+| `<svc>_app` connects to `clingrove_<svc>` | allowed |
+| `<svc>_app`, `<svc>_owner`, `<svc>_platform` connect to the other service's database | refused (`permission denied for database`) |
+| `has_database_privilege(..., 'CONNECT')` of the 3 roles on any other `clingrove_*` database or `keycloak` | none |
+| `rolbypassrls`, `rolsuper`, `rolcreatedb`, `rolcreaterole` of the 3 roles | all false |
+| `CREATE TABLE` as `<svc>_app` | refused |
+| `<svc>_owner` creates `iso_probe`; `<svc>_app` `INSERT` + `SELECT` it | allowed |
+| `<svc>_platform` `SELECT` from `iso_probe` | refused |
+
+Plus `keycloak` must not connect to `clingrove_patient`. `iso_probe` is dropped again by
+an exit trap. Each check prints `PASS`/`FAIL` with role and database; the script exits 1
+if any check fails. CI runs it in the `db-isolation` job on a fresh volume.
