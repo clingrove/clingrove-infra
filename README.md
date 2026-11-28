@@ -48,6 +48,12 @@ message if `gitleaks` is not installed).
 | Service    | Host port        | Credentials                                          |
 |------------|------------------|------------------------------------------------------|
 | `postgres` | `127.0.0.1:5432` | user `postgres`, password in `secrets/postgres_password` |
+| `rabbitmq` | `127.0.0.1:5672` (AMQP), `127.0.0.1:15672` (management UI) | user `clingrove_admin`, password in `secrets/mq_admin` |
+
+RabbitMQ 4 (`rabbitmq:4.4.1-management`), data in the named volume `clingrove_rabbitmq`
+(mounted at `/var/lib/rabbitmq`). The guest user does not exist. The admin password is
+set only on first boot of an empty volume; after changing `secrets/mq_admin`, remove the
+volume (`docker volume rm clingrove_rabbitmq`) to apply it.
 
 PostgreSQL 18 (`postgres:18.7`), data in the named volume `clingrove_pgdata` (mounted at
 `/var/lib/postgresql`). One database per service, see [Databases](#databases).
