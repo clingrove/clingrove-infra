@@ -7,6 +7,10 @@ networks:
 secrets:
   postgres_password:
     file: ./secrets/postgres_password
+  db_keycloak:
+    file: ./secrets/db_keycloak
+  kc_admin:
+    file: ./secrets/kc_admin
 
 volumes:
   clingrove_pgdata:
@@ -89,3 +93,48 @@ services:
       interval: 10s
       retries: 10
       start_period: 20s
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    restart: unless-stopped
+    # Dev mode (HTTP, no TLS). Production mode with TLS comes with staging/Swarm.
+    # Passwords are read from Docker secrets by the entrypoint wrapper (Keycloak has
+    # no *_FILE support); they never appear in this file or in the logs.
+    entrypoint: ["/bin/bash", "/opt/clingrove/entrypoint.sh"]
+    command: ["start-dev"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_BOOTSTRAP_ADMIN_USERNAME: kcadmin
+      KC_HEALTH_ENABLED: "true"
+      TZ: UTC
+    secrets:
+      - db_keycloak
+      - kc_admin
+    volumes:
+      - ./config/keycloak/entrypoint.sh:/opt/clingrove/entrypoint.sh:ro
+      # Realm imports (E3 adds the clingrove realm), read-only.
+      - ./keycloak/realms:/opt/keycloak/data/import:ro
+    # Management port 9000 (health) stays internal.
+    ports:
+      - "127.0.0.1:8180:8080"
+    networks:
+      - edge
+      - internal
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # The image has no curl: plain HTTP over bash /dev/tcp.
+      test:
+        - "CMD"
+        - "bash"
+        - "-c"
+        - >-
+          exec 3<>/dev/tcp/localhost/9000 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q UP <&3
+      interval: 10s
+      retries: 20
+      start_period: 30s
