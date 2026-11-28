@@ -1,4 +1,4 @@
-.PHONY: help init config lint gitleaks ci rabbit-definitions up down ps psql db-bootstrap test-db
+.PHONY: help init config lint gitleaks ci rabbit-definitions up down ps psql db-bootstrap test-db test-keycloak
 
 LINT_PATHS := compose.yml .github/ $(wildcard config/)
 
@@ -47,3 +47,6 @@ db-bootstrap: ## Re-run the DB bootstrap on the running postgres (idempotent)
 
 test-db: ## Run the DB isolation test against the running postgres (tests/db-isolation.sh)
 	@bash tests/db-isolation.sh
+
+test-keycloak: ## Run the Keycloak persistence smoke test against the running stack (tests/keycloak-smoke.sh)
+	@bash tests/keycloak-smoke.sh
