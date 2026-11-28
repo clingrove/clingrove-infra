@@ -1,0 +1,82 @@
+// Grafana Alloy: Docker container logs -> Loki (CLG-82, HLD-001 section 8.4, D-13).
+//
+// Label rule: only service, container, env and level are labels (low cardinality).
+// correlationId and orgId are NEVER labels; they go into structured metadata.
+
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "containers" {
+  // Filter targets here, before tailing: other projects' containers are never read.
+  targets = discovery.docker.containers.targets
+
+  // Only containers of the compose project "clingrove".
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    regex         = "clingrove"
+    action        = "keep"
+  }
+
+  // Not Alloy's own logs.
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "alloy"
+    action        = "drop"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  // Docker reports names as "/clingrove-postgres-1": strip the leading slash.
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?(.*)"
+    target_label  = "container"
+  }
+}
+
+loki.source.docker "containers" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.relabel.containers.output
+  forward_to    = [loki.process.parse.receiver]
+}
+
+loki.process "parse" {
+  // JSON lines (Spring Boot structured logs) are parsed. Non-JSON lines (postgres,
+  // rabbitmq, keycloak) fail this stage and pass through unchanged; they are not dropped.
+  stage.json {
+    expressions = {
+      level         = "level",
+      correlationId = "correlationId",
+      orgId         = "orgId",
+    }
+  }
+
+  stage.labels {
+    values = {
+      level = "",
+    }
+  }
+
+  stage.structured_metadata {
+    values = {
+      correlationId = "",
+      orgId         = "",
+    }
+  }
+
+  forward_to = [loki.write.loki.receiver]
+}
+
+loki.write "loki" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+
+  external_labels = {
+    env = "dev",
+  }
+}

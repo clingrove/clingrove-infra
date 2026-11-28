@@ -98,8 +98,32 @@ throwaway `curlimages/curl` container on the `internal` network and retries for 
 docker run --rm --network clingrove_internal curlimages/curl:8.17.0   -sf --retry 30 --retry-delay 2 --retry-all-errors http://loki:3100/ready   # -> ready
 ```
 
+- `alloy` (`grafana/alloy:v1.22.0`), config `config/alloy/config.alloy` mounted read-only,
+  state on the named volume `clingrove_alloy`. Debug UI at <http://127.0.0.1:12345>
+  (loopback only).
+
+What Alloy collects: the stdout/stderr of every container in the compose project
+`clingrove` (found through Docker discovery), except Alloy's own. Containers of other
+projects are never read. Lines are pushed to `http://loki:3100/loki/api/v1/push`.
+
+- JSON lines (the Spring Boot services' structured logs) are parsed: `level` becomes a
+  label, `correlationId` and `orgId` become structured metadata.
+- Non-JSON lines (postgres, rabbitmq, keycloak) pass through unchanged; they are not
+  dropped.
+
+**Label rule (D-13).** Labels are only `service` (compose service), `container`
+(container name), `env` (static `dev`) and `level`. Nothing else becomes a label.
+`correlationId` and `orgId` are **never** labels: query them as structured metadata,
+e.g. `{service="patient"} | correlationId="<id>"`. Loki's automatic `service_name` label
+is turned off (`discover_service_name: []`).
+
+**Docker socket warning.** Alloy mounts `/var/run/docker.sock` read-only to discover and
+tail containers. Even read-only, access to the socket is root-equivalent on the host
+(the Docker API can start privileged containers). Only `alloy` gets the socket; do not
+mount it into any other service.
+
 **No PHI in logs.** Log lines must never carry patient data (names, identifiers, clinical
-values, free text from records). Labels stay low-cardinality (service, level, env);
+values, free text from records). Labels stay low-cardinality (see the label rule);
 `correlationId` and `orgId` go into structured metadata (`allow_structured_metadata: true`),
 never into labels.
 

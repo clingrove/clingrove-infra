@@ -19,6 +19,8 @@ volumes:
     name: clingrove_rabbitmq
   clingrove_loki:
     name: clingrove_loki
+  clingrove_alloy:
+    name: clingrove_alloy
 
 services:
   postgres:
@@ -156,3 +158,27 @@ services:
     # probed from inside. Check it from the network instead, see README "Observability".
     networks:
       - internal
+
+  alloy:
+    image: grafana/alloy:v1.22.0
+    restart: unless-stopped
+    # Observability profile only (CLG-82): ships container logs to Loki.
+    profiles: [observability]
+    command:
+      - "run"
+      - "--server.http.listen-addr=0.0.0.0:12345"
+      - "--storage.path=/var/lib/alloy/data"
+      - "/etc/alloy/config.alloy"
+    volumes:
+      - clingrove_alloy:/var/lib/alloy/data
+      - ./config/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      # Read-only Docker socket for container discovery and log tailing.
+      # WARNING: socket access is root-equivalent on the host. Only alloy gets it.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    # Alloy UI, debugging only, loopback.
+    ports:
+      - "127.0.0.1:12345:12345"
+    networks:
+      - internal
+    depends_on:
+      - loki
