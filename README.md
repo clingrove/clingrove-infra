@@ -57,3 +57,23 @@ make psql   # psql as postgres
 make ps     # status
 make down   # stop (data is kept)
 ```
+
+## PostgreSQL settings
+
+Set as `-c` flags in the `command` of service `postgres` in `compose.yml` (the image's
+default `postgresql.conf` is not replaced).
+
+| Setting               | Value             | Why                                                        |
+|-----------------------|-------------------|------------------------------------------------------------|
+| `max_connections`     | `200`             | 9 services x pool 10 + Keycloak + headroom                 |
+| `timezone`            | `UTC`             | Sessions and `timestamptz` output in UTC                   |
+| `log_timezone`        | `UTC`             | Log timestamps in UTC                                      |
+| `password_encryption` | `scram-sha-256`   | New role passwords hashed with SCRAM, never MD5            |
+| `log_statement`       | `ddl`             | Log schema changes only, never statements carrying data    |
+| `log_connections`     | `on`              | Audit who connects                                         |
+| `log_disconnections`  | `on`              | Audit session end and duration                             |
+| `log_line_prefix`     | `%m [%p] db=%d user=%u app=%a ` | Timestamp, PID, database, user, application  |
+
+**Rule:** `log_statement` must stay `ddl`. Never set it to `mod` or `all`, and do not enable
+`log_min_duration_statement` or similar statement logging: data values (PHI) must never
+reach the logs.
