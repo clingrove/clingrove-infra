@@ -62,7 +62,7 @@ create_database() {
 ROLE_ATTRS="LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT"
 
 set_role() {
-  local role="$1" pwfile="$SECRETS_DIR/db_$1"
+  local role="$1" pwfile="$SECRETS_DIR/db_$1" attrs="${2:-$ROLE_ATTRS}"
   if [[ ! -r "$pwfile" || ! -s "$pwfile" ]]; then
     echo "bootstrap: missing or empty secret $pwfile (run make init)" >&2
     exit 1
@@ -73,9 +73,9 @@ SET log_min_error_statement = 'panic';
 \set pw \`cat '$pwfile'\`
 SELECT NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '$role') AS missing \gset
 \if :missing
-CREATE ROLE $role $ROLE_ATTRS;
+CREATE ROLE $role $attrs;
 \endif
-ALTER ROLE $role WITH $ROLE_ATTRS PASSWORD :'pw';
+ALTER ROLE $role WITH $attrs PASSWORD :'pw';
 \unset pw
 SQL
   echo "role $role: ok"
@@ -101,7 +101,24 @@ SQL
   echo "database $db: roles and schema privileges applied"
 }
 
-# keycloak (CLG-74) is added here.
+# Keycloak (CLG-74): one LOGIN role that owns its database and schema public, because
+# Keycloak creates and migrates its own schema. Password from $SECRETS_DIR/db_keycloak.
+KEYCLOAK_ATTRS="LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+
+create_keycloak() {
+  local db="keycloak" role="keycloak"
+  set_role "$role" "$KEYCLOAK_ATTRS"
+  if [[ "$(psql_su -c "SELECT 1 FROM pg_database WHERE datname = '$db'")" == "1" ]]; then
+    psql_su -c "ALTER DATABASE $db OWNER TO $role"
+    echo "database $db: exists"
+  else
+    psql_su -c "CREATE DATABASE $db OWNER $role ENCODING 'UTF8' TEMPLATE template0"
+    echo "database $db: created"
+  fi
+  psql_su -c "REVOKE ALL ON DATABASE $db FROM PUBLIC"
+  psql_db "$db" -c "ALTER SCHEMA public OWNER TO $role"
+  echo "database $db: owned by $role, PUBLIC privileges revoked"
+}
 
 main() {
   read_services
@@ -110,6 +127,7 @@ main() {
     create_database "$key"
     create_roles "$key"
   done
+  create_keycloak
   echo "bootstrap: done (${#SERVICES[@]} services)"
 }
 
