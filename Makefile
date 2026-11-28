@@ -29,7 +29,7 @@ rabbit-definitions: ## Render generated/rabbitmq-definitions.json from services.
 up: rabbit-definitions ## Start the stack and wait until healthy
 	docker compose up -d --wait
 
-up-obs: rabbit-definitions ## Start the stack plus the observability profile (Loki, Alloy)
+up-obs: rabbit-definitions ## Start the stack plus the observability profile (Loki, Alloy, Grafana)
 	docker compose --profile observability up -d --wait
 
 down: ## Stop the stack, all profiles included (volumes are kept)

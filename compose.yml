@@ -11,6 +11,8 @@ secrets:
     file: ./secrets/db_keycloak
   kc_admin:
     file: ./secrets/kc_admin
+  grafana_admin:
+    file: ./secrets/grafana_admin
 
 volumes:
   clingrove_pgdata:
@@ -21,6 +23,8 @@ volumes:
     name: clingrove_loki
   clingrove_alloy:
     name: clingrove_alloy
+  clingrove_grafana:
+    name: clingrove_grafana
 
 services:
   postgres:
@@ -182,3 +186,35 @@ services:
       - internal
     depends_on:
       - loki
+
+  grafana:
+    image: grafana/grafana:13.3.2
+    restart: unless-stopped
+    # Observability profile only (CLG-83). Datasource and dashboards are provisioned
+    # from files (config/grafana/); nothing is set up by hand in the UI.
+    profiles: [observability]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      TZ: UTC
+    secrets:
+      - grafana_admin
+    volumes:
+      - clingrove_grafana:/var/lib/grafana
+      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./config/grafana/dashboards:/etc/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks:
+      - internal
+    depends_on:
+      - loki
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
+      interval: 10s
+      retries: 10
+      start_period: 20s
