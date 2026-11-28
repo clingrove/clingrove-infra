@@ -1,4 +1,4 @@
-.PHONY: help init config lint gitleaks ci up down ps psql db-bootstrap
+.PHONY: help init config lint gitleaks ci up down ps psql db-bootstrap test-db
 
 LINT_PATHS := compose.yml .github/ $(wildcard config/)
 
@@ -41,3 +41,6 @@ db-bootstrap: ## Re-run the DB bootstrap on the running postgres (idempotent)
 		exit 1; \
 	fi
 	MSYS_NO_PATHCONV=1 docker compose exec -T postgres /clingrove-db/bootstrap.sh
+
+test-db: ## Run the DB isolation test against the running postgres (tests/db-isolation.sh)
+	@bash tests/db-isolation.sh
