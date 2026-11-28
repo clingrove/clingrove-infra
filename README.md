@@ -95,6 +95,12 @@ database `clingrove_<key>`.
 | `notification` | `clingrove_notification` |
 | `audit`        | `clingrove_audit`        |
 | `reporting`    | `clingrove_reporting`    |
+| (Keycloak)     | `keycloak`               |
+
+`keycloak` is not a service key: `create_keycloak` in `db/bootstrap.sh` creates it once,
+owned by the LOGIN role `keycloak` (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+NOBYPASSRLS`, password from `secrets/db_keycloak`), which also owns schema `public`
+because Keycloak manages its own schema.
 
 Terminology is part of `clinical`, so there is no separate terminology database.
 
