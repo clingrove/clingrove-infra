@@ -131,3 +131,63 @@ jobs:
       - name: Tear down
         if: always()
         run: docker compose down -v
+
+  e3-e2e:
+    name: e3-e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: clingrove-infra
+    steps:
+      # Sibling layout: clingrove-infra/, clingrove-keycloak/ and clingrove-api-gateway/ side
+      # by side, so the default CLINGROVE_KEYCLOAK_DIR / CLINGROVE_GATEWAY_DIR work unchanged.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: clingrove-infra
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: clingrove/clingrove-keycloak
+          ref: main
+          path: clingrove-keycloak
+          token: ${{ secrets.CLINGROVE_KEYCLOAK_TOKEN }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: clingrove/clingrove-api-gateway
+          ref: main
+          path: clingrove-api-gateway
+          # Private repo: fine-grained token with Contents: read on clingrove-api-gateway.
+          token: ${{ secrets.CLINGROVE_GATEWAY_TOKEN }}
+          persist-credentials: false
+      - name: Use Java 21
+        # Preinstalled on ubuntu-latest (gateway Gradle toolchain).
+        run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      - name: GitHub Packages read credentials
+        # The gateway build reads the clingrove BOM and libs from GitHub Packages
+        # (classic PAT with read:packages, org secrets GPR_READ_USER / GPR_READ_TOKEN).
+        env:
+          GPR_READ_USER: ${{ secrets.GPR_READ_USER }}
+          GPR_READ_TOKEN: ${{ secrets.GPR_READ_TOKEN }}
+        run: |
+          if [[ -z "$GPR_READ_USER" || -z "$GPR_READ_TOKEN" ]]; then
+            echo "::error::GPR_READ_USER/GPR_READ_TOKEN are not available to this repo"
+            exit 1
+          fi
+          mkdir -p "$HOME/.gradle"
+          printf 'gpr.user=%s\ngpr.key=%s\n' "$GPR_READ_USER" "$GPR_READ_TOKEN" >> "$HOME/.gradle/gradle.properties"
+      - name: Generate secrets
+        # Throwaway CI secrets: readable by the containers' users.
+        run: |
+          make init
+          chmod -R a+rX secrets
+      - name: Start the stack and the apps
+        run: make up-apps
+      - name: E3 end-to-end test
+        run: make test-e3
+      - name: Logs on failure
+        if: failure()
+        run: docker compose --profile apps logs --no-color --tail 200 keycloak gateway echo-stub
+      - name: Tear down
+        if: always()
+        run: docker compose --profile apps down -v
