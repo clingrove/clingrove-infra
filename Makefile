@@ -1,14 +1,18 @@
 .DEFAULT_GOAL := help
 
 COMPOSE     := docker compose
-COMPOSE_ALL := $(COMPOSE) --profile observability
+COMPOSE_ALL := $(COMPOSE) --profile observability --profile apps
+COMPOSE_APPS := $(COMPOSE) --profile apps
 LINT_PATHS  := compose.yml .github/ $(wildcard config/)
 # Sibling repo with the realm files (keycloak-config mounts <dir>/realm).
 CLINGROVE_KEYCLOAK_DIR ?= ../clingrove-keycloak
 export CLINGROVE_KEYCLOAK_DIR
+# Sibling repo with the gateway and the dev echo stub (profile 'apps' builds from it).
+CLINGROVE_GATEWAY_DIR ?= ../clingrove-api-gateway
+export CLINGROVE_GATEWAY_DIR
 
 .PHONY: help init check-secrets config lint gitleaks ci doctor rabbit-definitions \
-	check-keycloak-repo up up-obs kc-apply down reset logs loki-ready ps psql db-bootstrap \n	test-db test-keycloak test-keycloak-config test-mailpit test
+	check-keycloak-repo check-gateway-repo up up-obs up-apps down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \n	test-db test-keycloak test-keycloak-config test-mailpit test-apps test
 
 help: ## List targets (default)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -63,6 +67,19 @@ up-obs: rabbit-definitions check-keycloak-repo ## Start the stack plus observabi
 	$(COMPOSE_ALL) up -d --wait postgres rabbitmq keycloak mailpit loki alloy grafana
 	@$(MAKE) --no-print-directory kc-apply
 
+check-gateway-repo: ## Fail unless the sibling repo clingrove-api-gateway is present
+	@if [ ! -f "$(CLINGROVE_GATEWAY_DIR)/gradlew" ] || [ ! -f "$(CLINGROVE_GATEWAY_DIR)/dev/echo-stub/Dockerfile" ]; then 		echo "clingrove-api-gateway not found: $(CLINGROVE_GATEWAY_DIR) has no gradlew or dev/echo-stub/Dockerfile" >&2; 		echo "clone it next to this repo (git clone <url> ../clingrove-api-gateway)" >&2; 		echo "or set CLINGROVE_GATEWAY_DIR=<path to clingrove-api-gateway>" >&2; 		exit 1; 	fi
+
+# The Dockerfiles copy prebuilt jars, so build them first (needs gpr.user/gpr.key, see the
+# gateway README). Runs `make up` first: the gateway waits for a healthy keycloak.
+up-apps: check-gateway-repo up ## Build the gateway + echo-stub jars and start profile 'apps' (gateway on 127.0.0.1:8080)
+	cd "$(CLINGROVE_GATEWAY_DIR)" && ./gradlew -q bootJar :dev:echo-stub:bootJar
+	$(COMPOSE_APPS) up -d --build --wait gateway echo-stub
+
+down-apps: ## Stop profile 'apps' only (gateway, echo-stub); the rest of the stack keeps running
+	$(COMPOSE_APPS) stop gateway echo-stub
+	$(COMPOSE_APPS) rm -f gateway echo-stub
+
 kc-apply: check-secrets check-keycloak-repo ## Apply the realm with keycloak-config-cli (idempotent; keycloak must be up)
 	$(COMPOSE) run --rm keycloak-config
 
@@ -115,5 +132,8 @@ test-keycloak-config: ## Run kc-apply twice and check the clingrove realm (tests
 
 test-mailpit: ## Send a password-reset email for doctor.a@dev.local and wait for it in Mailpit (tests/mailpit.sh)
 	@bash tests/mailpit.sh
+
+test-apps: ## Gateway -> echo-stub smoke test with a doctor.a token (tests/apps-smoke.sh; needs make up-apps)
+	@bash tests/apps-smoke.sh
 
 test: test-db test-keycloak test-keycloak-config test-mailpit ## Run all stack tests (test-db, test-keycloak, test-keycloak-config, test-mailpit)

@@ -281,3 +281,46 @@ services:
       interval: 10s
       retries: 10
       start_period: 20s
+
+  # --- Profile 'apps' (CLG-100): service containers, built from sibling repos -----------
+  # Start with `make up-apps` (builds the jars first; the Dockerfiles only copy them).
+  # Actuator (8081) is never published.
+
+  gateway:
+    build:
+      context: ${CLINGROVE_GATEWAY_DIR:-../clingrove-api-gateway}
+    image: clingrove-api-gateway:dev
+    restart: unless-stopped
+    profiles: [apps]
+    environment:
+      # iss in the tokens (Keycloak's own address, A2); keys over the internal network.
+      KC_ISSUER_URI: http://127.0.0.1:8180/realms/clingrove
+      KC_JWK_SET_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs
+      TZ: UTC
+    # Single entry point for app and API (same origin, no CORS). Keycloak is not routed here.
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - edge
+      - internal
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      echo-stub:
+        condition: service_healthy
+
+  echo-stub:
+    # Dev-only upstream for gateway routes; reachable only as http://echo-stub:8080.
+    build:
+      context: ${CLINGROVE_GATEWAY_DIR:-../clingrove-api-gateway}/dev/echo-stub
+      dockerfile: Dockerfile
+    image: clingrove-echo-stub:dev
+    restart: unless-stopped
+    profiles: [apps]
+    environment:
+      KC_ISSUER_URI: http://127.0.0.1:8180/realms/clingrove
+      KC_JWK_SET_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs
+      TZ: UTC
+    # No published ports.
+    networks:
+      - internal
