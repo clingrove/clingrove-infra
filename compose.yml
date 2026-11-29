@@ -11,6 +11,8 @@ secrets:
     file: ./secrets/db_keycloak
   kc_admin:
     file: ./secrets/kc_admin
+  kc_dev_user_password:
+    file: ./secrets/kc_dev_user_password
   grafana_admin:
     file: ./secrets/grafana_admin
 
@@ -116,14 +118,17 @@ services:
       KC_DB_USERNAME: keycloak
       KC_BOOTSTRAP_ADMIN_USERNAME: kcadmin
       KC_HEALTH_ENABLED: "true"
+      # Own public address (A2), not behind the gateway: tokens carry
+      # iss=http://127.0.0.1:8180/realms/clingrove. Dynamic backchannel lets other
+      # containers call http://keycloak:8080 directly (token, certs, admin API).
+      KC_HOSTNAME: http://127.0.0.1:8180
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       TZ: UTC
     secrets:
       - db_keycloak
       - kc_admin
     volumes:
       - ./config/keycloak/entrypoint.sh:/opt/clingrove/entrypoint.sh:ro
-      # Realm imports (E3 adds the clingrove realm), read-only.
-      - ./keycloak/realms:/opt/keycloak/data/import:ro
     # Management port 9000 (health) stays internal.
     ports:
       - "127.0.0.1:8180:8080"
@@ -146,6 +151,37 @@ services:
       interval: 10s
       retries: 20
       start_period: 30s
+
+  keycloak-config:
+    # One-shot: applies the realm from the sibling repo clingrove-keycloak (K8; no
+    # --import-realm). Re-run with `make kc-apply`. Users not listed in the files are
+    # never deleted or modified: users are not a managed resource and remote state stays
+    # on (spike CLG-87 Q4).
+    image: adorsys/keycloak-config-cli:6.6.0-26.8.1
+    restart: "no"
+    # Reads the passwords from Docker secrets and picks the import files for
+    # CLINGROVE_ENV (base always, dev only in dev).
+    entrypoint: ["/bin/bash", "/opt/clingrove/entrypoint.sh"]
+    environment:
+      CLINGROVE_ENV: ${CLINGROVE_ENV:-dev}
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_USER: kcadmin
+      KEYCLOAK_AVAILABILITYCHECK_ENABLED: "true"
+      KEYCLOAK_AVAILABILITYCHECK_TIMEOUT: 120s
+      IMPORT_VARSUBSTITUTION_ENABLED: "true"
+      IMPORT_REMOTESTATE_ENABLED: "true"
+      TZ: UTC
+    secrets:
+      - kc_admin
+      - kc_dev_user_password
+    volumes:
+      - ./config/keycloak-config/entrypoint.sh:/opt/clingrove/entrypoint.sh:ro
+      - ${CLINGROVE_KEYCLOAK_DIR:-../clingrove-keycloak}/realm:/config:ro
+    networks:
+      - internal
+    depends_on:
+      keycloak:
+        condition: service_healthy
 
   loki:
     image: grafana/loki:3.7.11

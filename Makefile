@@ -3,9 +3,12 @@
 COMPOSE     := docker compose
 COMPOSE_ALL := $(COMPOSE) --profile observability
 LINT_PATHS  := compose.yml .github/ $(wildcard config/)
+# Sibling repo with the realm files (keycloak-config mounts <dir>/realm).
+CLINGROVE_KEYCLOAK_DIR ?= ../clingrove-keycloak
+export CLINGROVE_KEYCLOAK_DIR
 
 .PHONY: help init check-secrets config lint gitleaks ci doctor rabbit-definitions \
-	up up-obs down reset logs loki-ready ps psql db-bootstrap test-db test-keycloak test
+	check-keycloak-repo up up-obs kc-apply down reset logs loki-ready ps psql db-bootstrap \n	test-db test-keycloak test-keycloak-config test
 
 help: ## List targets (default)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -47,11 +50,21 @@ doctor: ## Check tools (docker, compose v2, make, openssl, jq, curl) and free po
 rabbit-definitions: check-secrets ## Render generated/rabbitmq-definitions.json from services.txt and secrets
 	@bash scripts/render-rabbitmq-definitions.sh
 
-up: rabbit-definitions ## Start postgres, rabbitmq, keycloak and wait until healthy
-	$(COMPOSE) up -d --wait
+check-keycloak-repo: ## Fail unless the sibling repo clingrove-keycloak (realm/) is present
+	@if [ ! -d "$(CLINGROVE_KEYCLOAK_DIR)/realm/base" ]; then 		echo "clingrove-keycloak not found: $(CLINGROVE_KEYCLOAK_DIR)/realm/base is missing" >&2; 		echo "clone it next to this repo (git clone <url> ../clingrove-keycloak)" >&2; 		echo "or set CLINGROVE_KEYCLOAK_DIR=<path to clingrove-keycloak>" >&2; 		exit 1; 	fi
 
-up-obs: rabbit-definitions ## Start the stack plus observability (Loki, Alloy, Grafana)
-	$(COMPOSE_ALL) up -d --wait
+# keycloak-config is a one-shot service: start the long-running services and wait for
+# them, then apply the realm with kc-apply (exit code = config-cli exit code).
+up: rabbit-definitions check-keycloak-repo ## Start postgres, rabbitmq, keycloak, wait until healthy, apply the realm
+	$(COMPOSE) up -d --wait postgres rabbitmq keycloak
+	@$(MAKE) --no-print-directory kc-apply
+
+up-obs: rabbit-definitions check-keycloak-repo ## Start the stack plus observability (Loki, Alloy, Grafana), apply the realm
+	$(COMPOSE_ALL) up -d --wait postgres rabbitmq keycloak loki alloy grafana
+	@$(MAKE) --no-print-directory kc-apply
+
+kc-apply: check-secrets check-keycloak-repo ## Apply the realm with keycloak-config-cli (idempotent; keycloak must be up)
+	$(COMPOSE) run --rm keycloak-config
 
 down: ## Stop the stack, all profiles included (volumes are kept)
 	$(COMPOSE_ALL) down
@@ -97,4 +110,7 @@ test-db: ## Run the DB isolation test against the running postgres (tests/db-iso
 test-keycloak: ## Run the Keycloak persistence smoke test against the running stack (tests/keycloak-smoke.sh)
 	@bash tests/keycloak-smoke.sh
 
-test: test-db test-keycloak ## Run all stack tests (test-db, test-keycloak)
+test-keycloak-config: ## Run kc-apply twice and check the clingrove realm (tests/keycloak-config.sh)
+	@bash tests/keycloak-config.sh
+
+test: test-db test-keycloak test-keycloak-config ## Run all stack tests (test-db, test-keycloak, test-keycloak-config)

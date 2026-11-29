@@ -39,8 +39,10 @@ point; its targets wrap `docker compose`.
 - `postgres`, `rabbitmq`, `loki`, `alloy`, `grafana` are on `internal` only.
 - `keycloak` is on `edge` and `internal` (it reaches `postgres` over `internal`; the API
   gateway joins `edge` in E3).
-- `make up` starts `postgres`, `rabbitmq`, `keycloak`. `make up-obs` also starts the
-  `observability` profile: `loki`, `alloy`, `grafana`.
+- `keycloak-config` (one-shot, `internal`) applies the `clingrove` realm to `keycloak` and
+  exits; see [Keycloak realm](#keycloak-realm-keycloak-config).
+- `make up` starts `postgres`, `rabbitmq`, `keycloak`, then runs `keycloak-config`.
+  `make up-obs` also starts the `observability` profile: `loki`, `alloy`, `grafana`.
 - Named volumes: `clingrove_pgdata`, `clingrove_rabbitmq`, `clingrove_loki`,
   `clingrove_alloy`, `clingrove_grafana`.
 - Images use exact pinned tags, never `latest`.
@@ -53,15 +55,25 @@ point; its targets wrap `docker compose`.
 - openssl (the RabbitMQ definitions renderer needs it; the secrets script falls back to
   `/dev/urandom`)
 - yamllint and gitleaks, only for `make ci` (gitleaks is optional locally)
+- The sibling repo [clingrove-keycloak](https://github.com/clingrove/clingrove-keycloak)
+  checked out next to this one (it holds the realm files):
+
+  ```text
+  clingrove/
+    clingrove-infra/      <- this repo
+    clingrove-keycloak/   <- realm/base/*.yaml, realm/dev/*.yaml
+  ```
+
+  Another location: `export CLINGROVE_KEYCLOAK_DIR=/path/to/clingrove-keycloak`.
 
 ## Quick start
 
 ```sh
 make doctor   # check tools (docker, compose v2, make, openssl, jq, curl) and free ports
 make init     # create missing secrets listed in secrets.manifest
-make up       # start postgres, rabbitmq, keycloak and wait until healthy
+make up       # start postgres, rabbitmq, keycloak, wait until healthy, apply the realm
 make up-obs   # same plus loki, alloy, grafana
-make test     # test-db + test-keycloak against the running stack
+make test     # test-db + test-keycloak + test-keycloak-config against the running stack
 ```
 
 Other targets:
@@ -72,6 +84,7 @@ make logs          # follow logs; one service: make logs s=keycloak
 make psql          # psql as the postgres superuser
 make loki-ready    # wait until Loki /ready answers
 make db-bootstrap  # re-run the DB bootstrap on the running postgres
+make kc-apply      # re-apply the realm from clingrove-keycloak (idempotent)
 make down          # stop all profiles (data is kept)
 make reset         # DESTRUCTIVE: down -v for all profiles after typing 'yes' (secrets/ is kept)
 make ci            # the CI checks locally (init, config, lint, gitleaks)
@@ -90,6 +103,7 @@ Every published port is bound to `127.0.0.1`; nothing listens on other interface
 | `postgres` | `postgres:18.7`                    | `127.0.0.1:5432`                                            | default         |
 | `rabbitmq` | `rabbitmq:4.4.1-management`        | `127.0.0.1:5672` (AMQP), `127.0.0.1:15672` (management UI)  | default         |
 | `keycloak` | `quay.io/keycloak/keycloak:26.8.2` | `127.0.0.1:8180` (management port 9000 not published)       | default         |
+| `keycloak-config` | `adorsys/keycloak-config-cli:6.6.0-26.8.1` | none (one-shot, exits after the import)   | default         |
 | `loki`     | `grafana/loki:3.7.11`              | none (internal `http://loki:3100`)                          | `observability` |
 | `alloy`    | `grafana/alloy:v1.22.0`            | `127.0.0.1:12345` (debug UI)                                | `observability` |
 | `grafana`  | `grafana/grafana:13.3.2`           | `127.0.0.1:3000`                                            | `observability` |
@@ -108,6 +122,7 @@ listed in `secrets.manifest`. Read a value with `cat secrets/<name>` when you ne
 | RabbitMQ admin    | `clingrove_admin`                             | `secrets/mq_admin`                                                            |
 | RabbitMQ services | `<svc>_svc`                                   | `secrets/mq_<svc>`                                                            |
 | Keycloak admin    | `kcadmin` (realm `master`)                    | `secrets/kc_admin`                                                            |
+| Keycloak dev users | seed users in `clingrove-keycloak/realm/dev` | `secrets/kc_dev_user_password`                                                |
 | Grafana admin     | `admin`                                       | `secrets/grafana_admin`                                                       |
 | Loki              | none (`auth_enabled: false`, dev only)        | -                                                                             |
 
@@ -211,6 +226,32 @@ G-15). A queue declared without arguments in `clingrove` is a quorum queue. Mana
 On a Linux host the container's `rabbitmq` user (uid 999) cannot read the mode-600 file;
 run `chmod a+r generated/rabbitmq-definitions.json` there (dev only).
 
+## Keycloak realm (keycloak-config)
+
+The `clingrove` realm is applied by keycloak-config-cli in every environment (K8); the
+Keycloak `--import-realm` option is not used. The realm files live in the sibling repo
+`clingrove-keycloak`, mounted read-only at `/config`
+(`${CLINGROVE_KEYCLOAK_DIR:-../clingrove-keycloak}/realm`).
+
+- `realm/base/*.yaml` is always imported; `realm/dev/*.yaml` too when `CLINGROVE_ENV=dev`
+  (the default). Files are imported in name order, base first.
+- Values like `$(env:KC_DEV_USER_PASSWORD)` are substituted from the environment; the
+  wrapper `config/keycloak-config/entrypoint.sh` reads `kcadmin`'s password
+  (`secrets/kc_admin`) and `KC_DEV_USER_PASSWORD` (`secrets/kc_dev_user_password`) from
+  Docker secrets, like the Keycloak entrypoint.
+- Users not listed in the files are never deleted or changed: users are not a managed
+  resource in keycloak-config-cli and remote state stays on (spike CLG-87 Q4).
+- `make kc-apply` runs the import again (`docker compose run --rm keycloak-config`);
+  running it twice changes nothing. `make up`, `make up-obs` and `make kc-apply` fail with
+  a clear message if `clingrove-keycloak` is missing.
+
+**Hostname.** Keycloak has its own address, not behind the gateway (A2). It runs with
+`KC_HOSTNAME=http://127.0.0.1:8180` and `KC_HOSTNAME_BACKCHANNEL_DYNAMIC=true`: tokens
+always carry `iss=http://127.0.0.1:8180/realms/clingrove` (also when requested over the
+backchannel), while other containers call `http://keycloak:8080` for tokens, JWKS
+(`/realms/clingrove/protocol/openid-connect/certs`) and the admin API. Services must
+therefore expect that issuer but fetch keys from `keycloak:8080`.
+
 ## Observability
 
 Logs pipeline (HLD-001 §8.4, D-13): Alloy -> Loki -> Grafana, only with `make up-obs`.
@@ -244,7 +285,7 @@ low-cardinality.
 
 ## Tests
 
-`make test` runs both suites against the running stack (`make up`); each check prints
+`make test` runs all suites against the running stack (`make up`); each check prints
 `PASS`/`FAIL` and the script exits 1 on any failure.
 
 - `make test-db` (`tests/db-isolation.sh`, LLD-PLT-00 §9): for every service key, connects
@@ -256,9 +297,13 @@ low-cardinality.
 - `make test-keycloak` (`tests/keycloak-smoke.sh`): gets an admin token, creates realm
   `smoke-test`, restarts Keycloak, checks the realm survived (stored in PostgreSQL), then
   deletes it.
+- `make test-keycloak-config` (`tests/keycloak-config.sh`): runs `make kc-apply` twice (both
+  exit 0), checks realm `clingrove` exists through the admin API, that a container on
+  `clingrove_internal` can GET `http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs`,
+  and that the issuer is `http://127.0.0.1:8180/realms/clingrove` from both addresses.
 
 CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`. Mark all
-five jobs as required checks on `main`:
+six jobs as required checks on `main`:
 
 | Job              | What it does                                                                      |
 |------------------|-----------------------------------------------------------------------------------|
@@ -267,6 +312,7 @@ five jobs as required checks on `main`:
 | `secrets`        | gitleaks (pinned, checksum-verified) on the full history; config `.gitleaks.toml` |
 | `db-isolation`   | postgres on a fresh volume, `make test-db`, always `docker compose down -v`       |
 | `keycloak-smoke` | postgres + keycloak on fresh volumes, `make test-keycloak`, always `down -v`      |
+| `keycloak-config` | checks out `clingrove-keycloak` next to this repo, postgres + keycloak, `make test-keycloak-config`, always `down -v` |
 
 Reproduce the static checks locally with `make ci`. The last end-to-end demo is recorded
 in `docs/e2-demo.md`.
@@ -298,5 +344,4 @@ rotate every secret as well, delete the files in `secrets/` before `make init`.
 
 - MinIO (object storage for documents)
 - Service containers (the Spring Boot services run from their own repos)
-- Keycloak `clingrove` realm (E3; `keycloak/realms/` is already mounted for it)
 - API gateway (E3)
