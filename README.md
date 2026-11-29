@@ -319,8 +319,39 @@ low-cardinality.
   in Mailpit, triggers `execute-actions-email` (`UPDATE_PASSWORD`) for that user through the
   Keycloak admin API and polls the Mailpit API until exactly one message to it arrives.
 
+### E3 end-to-end test
+
+`make test-e3` (`scripts/test-e3.sh`, CLG-108) checks the E3 security edge end to end:
+Keycloak tokens -> gateway (`127.0.0.1:8080`) -> echo-stub. It needs the apps running
+(`make up-apps`, which needs `clingrove-keycloak` and `clingrove-api-gateway` next to this repo)
+plus `bash`, `curl` (7.84+) and `jq`, and takes about 30 s. Tokens come from the password grant
+via `clingrove-dev-cli` (doctor.a, doctor.b, receptionist.a, nurse.a) and `clingrove-dev-noaud`
+(doctor.a); the password is read from `secrets/kc_dev_user_password` and never printed.
+
+| # | Check | Task |
+|---|-------|------|
+| 1 | No token -> 401, `application/problem+json` | CLG-101, CLG-106 |
+| 2 | doctor.a -> 200, echo shows orgId = org A, roles = [DOCTOR], contextType = USER | CLG-96, CLG-100 |
+| 3 | doctor.a token from `clingrove-dev-noaud` (no `clingrove-api` audience) -> 401 | CLG-101 |
+| 4 | receptionist.a on `/api/v1/echo/doctor-only` -> 403 | CLG-102 |
+| 5 | `/api/v1/unknown` with a valid token -> 403 (deny by default) | CLG-102 |
+| 6 | `X-Clingrove-Org-Id: <org B>` from doctor.a is stripped: orgHeaderSeen=false, orgId = org A | CLG-103 |
+| 7 | doctor.b -> 200, orgId = org B | CLG-96, CLG-100 |
+| 8 | `X-Correlation-Id`: new UUID when absent, kept when a valid UUID, replaced when junk | CLG-105 |
+| 9 | Security headers: CSP, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` on `/api/**` | CLG-103 |
+| 10 | 300 parallel doctor.a requests -> at least one 429 with `Retry-After`; nurse.a during the flood -> 200 (limit per user) | CLG-104 |
+| 11 | 2 MB JSON body -> 413 (default 1 MB); 2 MB multipart on `POST /api/v1/echo/upload` -> 200 | CLG-107 |
+| 12 | `/api/v1/echo/slow?ms=12000` -> 504 (10 s response timeout) | CLG-107 |
+| 13 | `http://127.0.0.1:8080/actuator/health` -> 404 (actuator only on 8081) | CLG-107 |
+| 14 | `?nationalId=29001011234567` never appears in `docker compose logs gateway`; an `ACCESS_DENIED` line for check 4 exists | CLG-105, CLG-106 |
+| 15 | `Accept-Language: en` on a 401 -> English Problem Details title | CLG-106 |
+
+Each check prints `PASS`/`FAIL`; a `FAIL` line names the task whose behaviour is wrong, and
+the script exits 1 if any check fails. Check 11 sends the 2 MB JSON on `GET /api/v1/echo/me`:
+the only POST rule is the upload route (20 MB), and the role check runs before the size check.
+
 CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`. Mark all
-six jobs as required checks on `main`:
+seven jobs as required checks on `main`:
 
 | Job              | What it does                                                                      |
 |------------------|-----------------------------------------------------------------------------------|
@@ -330,6 +361,7 @@ six jobs as required checks on `main`:
 | `db-isolation`   | postgres on a fresh volume, `make test-db`, always `docker compose down -v`       |
 | `keycloak-smoke` | postgres + keycloak on fresh volumes, `make test-keycloak`, always `down -v`      |
 | `keycloak-config` | checks out `clingrove-keycloak` next to this repo, postgres + keycloak, `make test-keycloak-config`, always `down -v` |
+| `e3-e2e`         | checks out `clingrove-keycloak` and `clingrove-api-gateway` next to this repo, `make up-apps` (builds the gateway jars), `make test-e3`, always `down -v`. Needs repo secrets `CLINGROVE_GATEWAY_TOKEN` (Contents: read on `clingrove-api-gateway`) and `GPR_READ_USER` / `GPR_READ_TOKEN` (read:packages) |
 
 Reproduce the static checks locally with `make ci`. The last end-to-end demo is recorded
 in `docs/e2-demo.md`.

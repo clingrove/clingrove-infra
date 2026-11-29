@@ -89,7 +89,9 @@ $perms
   ]
 }
 EOF
-chmod 600 "$tmp"
+# 600 by default (holds password hashes). CI sets RABBITMQ_DEFINITIONS_MODE=644 for its
+# throwaway secrets: on Linux the rabbitmq container (uid 999) must be able to read the file.
+chmod "${RABBITMQ_DEFINITIONS_MODE:-600}" "$tmp"
 mv -f "$tmp" "$out"
 trap - EXIT
 echo "wrote $out ($((${#keys[@]} + 1)) users, vhost $vhost)"

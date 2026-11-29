@@ -12,7 +12,7 @@ CLINGROVE_GATEWAY_DIR ?= ../clingrove-api-gateway
 export CLINGROVE_GATEWAY_DIR
 
 .PHONY: help init check-secrets config lint gitleaks ci doctor rabbit-definitions \
-	check-keycloak-repo check-gateway-repo up up-obs up-apps down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \n	test-db test-keycloak test-keycloak-config test-mailpit test-apps test
+	check-keycloak-repo check-gateway-repo up up-obs up-apps down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \n	test-db test-keycloak test-keycloak-config test-mailpit test-apps test-e3 test
 
 help: ## List targets (default)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -135,5 +135,8 @@ test-mailpit: ## Send a password-reset email for doctor.a@dev.local and wait for
 
 test-apps: ## Gateway -> echo-stub smoke test with a doctor.a token (tests/apps-smoke.sh; needs make up-apps)
 	@bash tests/apps-smoke.sh
+
+test-e3: ## E3 end-to-end test: 15 gateway/Keycloak checks (scripts/test-e3.sh; needs make up-apps)
+	@bash scripts/test-e3.sh
 
 test: test-db test-keycloak test-keycloak-config test-mailpit ## Run all stack tests (test-db, test-keycloak, test-keycloak-config, test-mailpit)
