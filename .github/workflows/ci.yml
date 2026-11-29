@@ -94,3 +94,40 @@ jobs:
       - name: Tear down
         if: always()
         run: docker compose down -v
+
+  keycloak-config:
+    name: keycloak-config
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: clingrove-infra
+    steps:
+      # Sibling layout: clingrove-infra/ and clingrove-keycloak/ side by side, so the
+      # default CLINGROVE_KEYCLOAK_DIR (../clingrove-keycloak) works unchanged.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: clingrove-infra
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: clingrove/clingrove-keycloak
+          ref: main
+          path: clingrove-keycloak
+          # Private repo: fine-grained token with Contents: read on clingrove-keycloak.
+          token: ${{ secrets.CLINGROVE_KEYCLOAK_TOKEN }}
+          persist-credentials: false
+      - name: Generate secrets
+        # Throwaway CI secrets: readable by the containers' users (postgres bootstrap,
+        # the keycloak entrypoint and keycloak-config, which runs as nobody).
+        run: |
+          make init
+          chmod -R a+rX secrets
+      - name: Start postgres and keycloak
+        run: docker compose up -d postgres keycloak --wait
+      - name: keycloak-config test
+        run: make test-keycloak-config
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail 200 postgres keycloak
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
