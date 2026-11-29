@@ -170,6 +170,7 @@ services:
       KEYCLOAK_AVAILABILITYCHECK_TIMEOUT: 120s
       IMPORT_VARSUBSTITUTION_ENABLED: "true"
       IMPORT_REMOTESTATE_ENABLED: "true"
+      CLINGROVE_WEB_BASE_URL: http://127.0.0.1:8080
       TZ: UTC
     secrets:
       - kc_admin
