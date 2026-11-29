@@ -41,7 +41,7 @@ point; its targets wrap `docker compose`.
   gateway joins `edge` in E3).
 - `keycloak-config` (one-shot, `internal`) applies the `clingrove` realm to `keycloak` and
   exits; see [Keycloak realm](#keycloak-realm-keycloak-config).
-- `make up` starts `postgres`, `rabbitmq`, `keycloak`, then runs `keycloak-config`.
+- `make up` starts `postgres`, `rabbitmq`, `keycloak`, `mailpit`, then runs `keycloak-config`.
   `make up-obs` also starts the `observability` profile: `loki`, `alloy`, `grafana`.
 - Named volumes: `clingrove_pgdata`, `clingrove_rabbitmq`, `clingrove_loki`,
   `clingrove_alloy`, `clingrove_grafana`.
@@ -71,7 +71,7 @@ point; its targets wrap `docker compose`.
 ```sh
 make doctor   # check tools (docker, compose v2, make, openssl, jq, curl) and free ports
 make init     # create missing secrets listed in secrets.manifest
-make up       # start postgres, rabbitmq, keycloak, wait until healthy, apply the realm
+make up       # start postgres, rabbitmq, keycloak, mailpit, wait until healthy, apply the realm
 make up-obs   # same plus loki, alloy, grafana
 make test     # test-db + test-keycloak + test-keycloak-config against the running stack
 ```
@@ -104,6 +104,7 @@ Every published port is bound to `127.0.0.1`; nothing listens on other interface
 | `rabbitmq` | `rabbitmq:4.4.1-management`        | `127.0.0.1:5672` (AMQP), `127.0.0.1:15672` (management UI)  | default         |
 | `keycloak` | `quay.io/keycloak/keycloak:26.8.2` | `127.0.0.1:8180` (management port 9000 not published)       | default         |
 | `keycloak-config` | `adorsys/keycloak-config-cli:6.6.0-26.8.1` | none (one-shot, exits after the import)   | default         |
+| `mailpit`  | `axllent/mailpit:v1.34.0`          | `127.0.0.1:8025` (web UI and API; SMTP 1025 not published)  | default         |
 | `loki`     | `grafana/loki:3.7.11`              | none (internal `http://loki:3100`)                          | `observability` |
 | `alloy`    | `grafana/alloy:v1.22.0`            | `127.0.0.1:12345` (debug UI)                                | `observability` |
 | `grafana`  | `grafana/grafana:13.3.2`           | `127.0.0.1:3000`                                            | `observability` |
@@ -252,6 +253,19 @@ backchannel), while other containers call `http://keycloak:8080` for tokens, JWK
 (`/realms/clingrove/protocol/openid-connect/certs`) and the admin API. Services must
 therefore expect that issuer but fetch keys from `keycloak:8080`.
 
+## Emails in dev
+
+Keycloak sends realm email (password reset, required actions, verify email) through
+**Mailpit** (K11, dev only). keycloak-config sets the realm SMTP server from
+`KC_SMTP_HOST=mailpit`, `KC_SMTP_PORT=1025` and `KC_SMTP_FROM=no-reply@clingrove.local`.
+Nothing leaves the machine: Mailpit accepts every message and shows it at
+<http://127.0.0.1:8025> (API under `/api/v1`). SMTP port 1025 is reachable only on the
+`internal` network. Messages are kept in memory and are lost when Mailpit restarts.
+The real SMTP provider is decided with hosting (D-05).
+
+To try it: `make test-mailpit` sends a password-reset email to `doctor.a@dev.local` and
+leaves it in Mailpit.
+
 ## Observability
 
 Logs pipeline (HLD-001 §8.4, D-13): Alloy -> Loki -> Grafana, only with `make up-obs`.
@@ -301,6 +315,9 @@ low-cardinality.
   exit 0), checks realm `clingrove` exists through the admin API, that a container on
   `clingrove_internal` can GET `http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs`,
   and that the issuer is `http://127.0.0.1:8180/realms/clingrove` from both addresses.
+- `make test-mailpit` (`tests/mailpit.sh`): clears earlier messages to `doctor.a@dev.local`
+  in Mailpit, triggers `execute-actions-email` (`UPDATE_PASSWORD`) for that user through the
+  Keycloak admin API and polls the Mailpit API until exactly one message to it arrives.
 
 CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`. Mark all
 six jobs as required checks on `main`:

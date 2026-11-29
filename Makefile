@@ -8,7 +8,7 @@ CLINGROVE_KEYCLOAK_DIR ?= ../clingrove-keycloak
 export CLINGROVE_KEYCLOAK_DIR
 
 .PHONY: help init check-secrets config lint gitleaks ci doctor rabbit-definitions \
-	check-keycloak-repo up up-obs kc-apply down reset logs loki-ready ps psql db-bootstrap \n	test-db test-keycloak test-keycloak-config test
+	check-keycloak-repo up up-obs kc-apply down reset logs loki-ready ps psql db-bootstrap \n	test-db test-keycloak test-keycloak-config test-mailpit test
 
 help: ## List targets (default)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -55,12 +55,12 @@ check-keycloak-repo: ## Fail unless the sibling repo clingrove-keycloak (realm/)
 
 # keycloak-config is a one-shot service: start the long-running services and wait for
 # them, then apply the realm with kc-apply (exit code = config-cli exit code).
-up: rabbit-definitions check-keycloak-repo ## Start postgres, rabbitmq, keycloak, wait until healthy, apply the realm
-	$(COMPOSE) up -d --wait postgres rabbitmq keycloak
+up: rabbit-definitions check-keycloak-repo ## Start postgres, rabbitmq, keycloak, mailpit, wait until healthy, apply the realm
+	$(COMPOSE) up -d --wait postgres rabbitmq keycloak mailpit
 	@$(MAKE) --no-print-directory kc-apply
 
 up-obs: rabbit-definitions check-keycloak-repo ## Start the stack plus observability (Loki, Alloy, Grafana), apply the realm
-	$(COMPOSE_ALL) up -d --wait postgres rabbitmq keycloak loki alloy grafana
+	$(COMPOSE_ALL) up -d --wait postgres rabbitmq keycloak mailpit loki alloy grafana
 	@$(MAKE) --no-print-directory kc-apply
 
 kc-apply: check-secrets check-keycloak-repo ## Apply the realm with keycloak-config-cli (idempotent; keycloak must be up)
@@ -113,4 +113,7 @@ test-keycloak: ## Run the Keycloak persistence smoke test against the running st
 test-keycloak-config: ## Run kc-apply twice and check the clingrove realm (tests/keycloak-config.sh)
 	@bash tests/keycloak-config.sh
 
-test: test-db test-keycloak test-keycloak-config ## Run all stack tests (test-db, test-keycloak, test-keycloak-config)
+test-mailpit: ## Send a password-reset email for doctor.a@dev.local and wait for it in Mailpit (tests/mailpit.sh)
+	@bash tests/mailpit.sh
+
+test: test-db test-keycloak test-keycloak-config test-mailpit ## Run all stack tests (test-db, test-keycloak, test-keycloak-config, test-mailpit)

@@ -171,6 +171,11 @@ services:
       IMPORT_VARSUBSTITUTION_ENABLED: "true"
       IMPORT_REMOTESTATE_ENABLED: "true"
       CLINGROVE_WEB_BASE_URL: http://127.0.0.1:8080
+      # Realm SMTP (base/00-realm.yaml): Mailpit in dev (K11). Real SMTP comes with
+      # hosting (D-05).
+      KC_SMTP_HOST: mailpit
+      KC_SMTP_PORT: "1025"
+      KC_SMTP_FROM: no-reply@clingrove.local
       TZ: UTC
     secrets:
       - kc_admin
@@ -183,6 +188,27 @@ services:
     depends_on:
       keycloak:
         condition: service_healthy
+
+  mailpit:
+    # Dev only (K11): catches every email Keycloak sends. Real SMTP is decided with
+    # hosting (D-05). Messages are kept in memory and lost on restart.
+    image: axllent/mailpit:v1.34.0
+    restart: unless-stopped
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+      TZ: UTC
+    # SMTP 1025 is not published: Keycloak reaches it at mailpit:1025 on internal.
+    # Web UI and API on loopback only.
+    ports:
+      - "127.0.0.1:8025:8025"
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      retries: 10
+      start_period: 10s
 
   loki:
     image: grafana/loki:3.7.11
