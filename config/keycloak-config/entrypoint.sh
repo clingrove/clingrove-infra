@@ -1,7 +1,8 @@
 #!/bin/bash
-# keycloak-config-cli wrapper (CLG-88): read the admin and dev-user passwords from Docker
-# secrets, choose the import files for CLINGROVE_ENV and exec the CLI. The passwords are
-# exported only into this process environment; never echo them.
+# keycloak-config-cli wrapper (CLG-88): read the admin and dev-user passwords and the
+# tenant-admin client secret (CLG-114) from Docker secrets, choose the import files for
+# CLINGROVE_ENV and exec the CLI. The secrets are exported only into this process
+# environment; never echo them.
 set -euo pipefail
 
 read_secret() {
@@ -17,6 +18,9 @@ read_secret() {
 
 KEYCLOAK_PASSWORD="$(read_secret kc_admin)"
 export KEYCLOAK_PASSWORD
+# tenant-admin confidential client secret (CLG-114), all environments.
+KC_TENANT_ADMIN_CLIENT_SECRET="$(read_secret kc_tenant_admin_client_secret)"
+export KC_TENANT_ADMIN_CLIENT_SECRET
 
 # realm/base/*.yaml always; realm/dev/*.yaml only in dev. Files are imported in this
 # order, sorted by name inside each folder (spike CLG-87 Q3).

@@ -24,7 +24,7 @@ init: ## Create missing secrets listed in secrets.manifest
 
 check-secrets: ## Fail if a secret from secrets.manifest is missing or empty
 	@missing=$$(tr -d '\r' < secrets.manifest | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//' \
-		| grep -vE '^(#|$$)' | while read -r n; do [ -s "secrets/$$n" ] || echo "$$n"; done); \
+		| grep -vE '^(#|$$)' | sed 's/:key32$$//' | while read -r n; do [ -s "secrets/$$n" ] || echo "$$n"; done); \
 	if [ -n "$$missing" ]; then \
 		echo "missing secrets: $$(echo $$missing)" >&2; \
 		echo "run: make init" >&2; \

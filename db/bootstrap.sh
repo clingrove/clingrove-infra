@@ -10,6 +10,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVICES_FILE="${SERVICES_FILE:-$SCRIPT_DIR/services.txt}"
+EXTRA_ROLES_FILE="${EXTRA_ROLES_FILE:-$SCRIPT_DIR/extra-roles.txt}"
 SECRETS_DIR="${SECRETS_DIR:-/clingrove-secrets}"
 PGUSER="${POSTGRES_USER:-postgres}"
 
@@ -141,6 +142,33 @@ create_keycloak() {
   echo "database $db: owned by $role, PUBLIC privileges revoked"
 }
 
+# Extra roles (CLG-114, LLD-TA-01 §7.3): db/extra-roles.txt lists "<database> <role>"
+# pairs. Each role may only CONNECT to its database and use its schema public; table
+# grants come from the owning service's Flyway. REVOKE ... FROM PUBLIC on every database
+# keeps it out of all others.
+create_extra_roles() {
+  [[ -f "$EXTRA_ROLES_FILE" ]] || return 0
+  local line db role rest
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"
+    line="${line//$'\r'/}"
+    read -r db role rest <<<"$line" || true
+    [[ -z "${db:-}" ]] && continue
+    if [[ -z "${role:-}" || -n "${rest:-}" || ! "$db" =~ ^[a-z_]+$ || ! "$role" =~ ^[a-z_]+$ ]]; then
+      echo "bootstrap: invalid line '$line' in $EXTRA_ROLES_FILE (expected: <database> <role>)" >&2
+      exit 1
+    fi
+    if [[ "$(psql_su -c "SELECT 1 FROM pg_database WHERE datname = '$db'")" != "1" ]]; then
+      echo "bootstrap: database $db for extra role $role does not exist" >&2
+      exit 1
+    fi
+    set_role "$role"
+    psql_su -c "GRANT CONNECT ON DATABASE $db TO $role"
+    psql_db "$db" -c "GRANT USAGE ON SCHEMA public TO $role"
+    echo "database $db: extra role $role granted CONNECT and USAGE on schema public"
+  done < "$EXTRA_ROLES_FILE"
+}
+
 main() {
   read_services
   local key
@@ -148,6 +176,7 @@ main() {
     create_database "$key"
     create_roles "$key"
   done
+  create_extra_roles
   create_keycloak
   echo "bootstrap: done (${#SERVICES[@]} services):" \
     "databases created $DB_CREATED/kept $DB_KEPT," \
