@@ -15,6 +15,11 @@ secrets:
     file: ./secrets/kc_dev_user_password
   grafana_admin:
     file: ./secrets/grafana_admin
+  # tenant-admin (CLG-114)
+  db_tenant_admin_registry:
+    file: ./secrets/db_tenant_admin_registry
+  kc_tenant_admin_client_secret:
+    file: ./secrets/kc_tenant_admin_client_secret
 
 volumes:
   clingrove_pgdata:
@@ -59,6 +64,8 @@ services:
       TZ: UTC
     secrets:
       - postgres_password
+      # Registry login password (db/extra-roles.txt, CLG-114).
+      - db_tenant_admin_registry
     volumes:
       # postgres 18+: PGDATA is /var/lib/postgresql/18/docker; mount the parent.
       - clingrove_pgdata:/var/lib/postgresql
@@ -171,6 +178,9 @@ services:
       IMPORT_VARSUBSTITUTION_ENABLED: "true"
       IMPORT_REMOTESTATE_ENABLED: "true"
       CLINGROVE_WEB_BASE_URL: http://127.0.0.1:8080
+      # Dev platform app address for the tenant-admin client (CLG-114). ASSUMPTION: E7
+      # may change the port.
+      CLINGROVE_PLATFORM_BASE_URL: http://127.0.0.1:8090
       # Realm SMTP (base/00-realm.yaml): Mailpit in dev (K11). Real SMTP comes with
       # hosting (D-05).
       KC_SMTP_HOST: mailpit
@@ -180,6 +190,7 @@ services:
     secrets:
       - kc_admin
       - kc_dev_user_password
+      - kc_tenant_admin_client_secret
     volumes:
       - ./config/keycloak-config/entrypoint.sh:/opt/clingrove/entrypoint.sh:ro
       - ${CLINGROVE_KEYCLOAK_DIR:-../clingrove-keycloak}/realm:/config:ro

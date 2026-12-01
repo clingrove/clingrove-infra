@@ -1,5 +1,7 @@
 #!/bin/sh
 # Create missing secret files listed in secrets.manifest. Existing files are kept.
+# A name ending in ":key32" creates secrets/<name without suffix> holding exactly 32
+# random bytes, base64-encoded (openssl rand -base64 32). Values are never printed.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -18,10 +20,21 @@ gen() {
   fi
 }
 
+gen_key32() {
+  openssl rand -base64 32 | tr -d '\r\n'
+}
+
 while IFS= read -r line || [ -n "$line" ]; do
   name=$(printf '%s' "$line" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
   case "$name" in
     ''|'#'*) continue ;;
+  esac
+  kind=password
+  case "$name" in
+    *:key32)
+      name=${name%:key32}
+      kind=key32
+      ;;
   esac
   case "$name" in
     *[!a-z0-9_]*)
@@ -34,10 +47,23 @@ while IFS= read -r line || [ -n "$line" ]; do
     echo "kept $name"
     continue
   fi
-  value=$(gen)
-  if [ "${#value}" -ne 32 ]; then
-    echo "failed to generate value for $name" >&2
-    exit 1
+  if [ "$kind" = key32 ]; then
+    if ! command -v openssl >/dev/null 2>&1; then
+      echo "openssl is required to generate key $name" >&2
+      exit 1
+    fi
+    value=$(gen_key32)
+    # 32 bytes -> 44 base64 characters
+    if [ "${#value}" -ne 44 ]; then
+      echo "failed to generate key for $name" >&2
+      exit 1
+    fi
+  else
+    value=$(gen)
+    if [ "${#value}" -ne 32 ]; then
+      echo "failed to generate value for $name" >&2
+      exit 1
+    fi
   fi
   (umask 077 && printf '%s' "$value" >"$file")
   chmod 600 "$file"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # DB isolation test (CLG-76, PLT-00-T3): checks the roles and grants that the bootstrap
-# (db/bootstrap.sh, LLD-PLT-00 §9) creates for every service in db/services.txt.
+# (db/bootstrap.sh, LLD-PLT-00 §9) creates for every service in db/services.txt, plus the
+# tenant-admin registry login and key files (CLG-114, LLD-TA-01 §7.3/§7.4).
 #
 # Every check connects as the service role itself, over TCP with its password, via
 # docker compose exec into the running postgres container (so it does not depend on a
@@ -145,6 +146,42 @@ check_service() {
   fi
 }
 
+# Registry login (CLG-114, db/extra-roles.txt): connects only to clingrove_tenant_admin,
+# is refused by every other service database and keycloak, and is no superuser/bypassrls.
+check_registry() {
+  local role="tenant_admin_registry" db="clingrove_tenant_admin" key out
+  expect_connect "$role" "$db"
+  for key in "${SERVICES[@]}"; do
+    [[ "clingrove_$key" == "$db" ]] && continue
+    expect_no_connect "$role" "clingrove_$key"
+  done
+  expect_no_connect "$role" keycloak
+  out="$(psql_as "$role" "$db" "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = '$role';")"
+  if [[ "$out" == "f" ]]; then
+    pass "rolsuper=false rolbypassrls=false  role=$role"
+  else
+    fail "rolsuper=false rolbypassrls=false  role=$role (got: ${out:-role missing})"
+  fi
+}
+
+# tenant-admin keys (CLG-114): secrets/<key> must base64-decode to exactly 32 bytes.
+# Only the byte count is printed, never the value.
+check_keys() {
+  local name n
+  for name in tenant_admin_field_key tenant_admin_blind_key; do
+    if [[ ! -s "secrets/$name" ]]; then
+      fail "key is 32 bytes base64  secrets/$name (missing; run make init)"
+      continue
+    fi
+    n="$(tr -d '\r\n' < "secrets/$name" | base64 -d 2>/dev/null | wc -c | tr -d '[:space:]')"
+    if [[ "$n" == "32" ]]; then
+      pass "key is 32 bytes base64  secrets/$name"
+    else
+      fail "key is 32 bytes base64  secrets/$name (decoded to ${n:-0} bytes)"
+    fi
+  done
+}
+
 main() {
   if [[ -z "$(docker compose ps -q --status running postgres 2>/dev/null)" ]]; then
     echo "postgres is not running; start it first with: make up" >&2
@@ -162,6 +199,9 @@ main() {
 
   # Keycloak is isolated from the service databases too.
   expect_no_connect keycloak clingrove_patient
+
+  check_registry
+  check_keys
 
   echo "db-isolation: $PASSED passed, $FAILED failed"
   [[ $FAILED -eq 0 ]]

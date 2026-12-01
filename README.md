@@ -125,6 +125,10 @@ listed in `secrets.manifest`. Read a value with `cat secrets/<name>` when you ne
 | Keycloak admin    | `kcadmin` (realm `master`)                    | `secrets/kc_admin`                                                            |
 | Keycloak dev users | seed users in `clingrove-keycloak/realm/dev` | `secrets/kc_dev_user_password`                                                |
 | Grafana admin     | `admin`                                       | `secrets/grafana_admin`                                                       |
+| tenant-admin registry DB login | `tenant_admin_registry` (`db/extra-roles.txt`) | `secrets/db_tenant_admin_registry`                             |
+| tenant-admin Keycloak client | client secret, `KC_TENANT_ADMIN_CLIENT_SECRET` in keycloak-config | `secrets/kc_tenant_admin_client_secret`     |
+| tenant-admin field key | 32 random bytes, base64 (manifest `:key32`)  | `secrets/tenant_admin_field_key`                                              |
+| tenant-admin blind-index key | 32 random bytes, base64 (manifest `:key32`) | `secrets/tenant_admin_blind_key`                                         |
 | Loki              | none (`auth_enabled: false`, dev only)        | -                                                                             |
 
 Rules: never commit `secrets/`, and never put secret values in `compose.yml`, `.env` files,
@@ -185,8 +189,10 @@ statement logging off, so they never reach output or logs.
 Re-run it on an existing volume with `make db-bootstrap` (needs `make up`) when a service
 is added to `db/services.txt` (also add its `db_<svc>_*` and `mq_<svc>` lines to
 `secrets.manifest` and run `make init`), when grants in `db/bootstrap.sh` change, or after
-rotating a dev password. It ends with a summary such as
-`bootstrap: done (9 services): databases created 0/kept 10, roles created 0/updated 28`.
+rotating a dev password. `db/extra-roles.txt` lists extra `<database> <role>` logins (e.g.
+`tenant_admin_registry`) that get only CONNECT and USAGE on schema public; their table grants
+come from the owning service's Flyway. It ends with a summary such as
+`bootstrap: done (9 services): databases created 0/kept 10, roles created 0/updated 29`.
 
 ### PostgreSQL settings
 

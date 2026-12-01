@@ -1,0 +1,9 @@
+# Extra LOGIN roles outside the per-service owner/app/platform triple (CLG-114).
+# Format: one "<database> <role>" pair per line; # starts a comment, blank lines ignored.
+# db/bootstrap.sh creates each role (LOGIN, no superuser/bypassrls/createdb/createrole,
+# NOINHERIT) with its password from secrets/db_<role>, and grants only CONNECT on
+# <database> and USAGE on its schema public. Table grants are NOT given here: they come
+# from the owning service's Flyway migrations (e.g. tenant-admin V4 grants column-limited
+# SELECT to tenant_admin_registry, LLD-TA-01 §7.3).
+# Add db_<role> to secrets.manifest and run make init when adding a line.
+clingrove_tenant_admin tenant_admin_registry
