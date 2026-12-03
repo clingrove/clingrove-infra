@@ -47,13 +47,13 @@ Create one request `GET http://127.0.0.1:8080/api/v1/echo/me` and set its auth t
 | Client Secret | _empty_ (public client) |
 | Code Challenge Method | `SHA-256` (S256) |
 | Code Verifier | _empty_ (let the tool generate it) |
-| Callback / Redirect URL | `http://127.0.0.1:8080/callback` (must match `CLINGROVE_WEB_BASE_URL/*`) |
+| Callback / Redirect URL | `http://app.localhost:8080/callback` (must match `CLINGROVE_WEB_BASE_URL/*`) |
 | Authorize using browser | **off** (Postman's `oauth.pstmn.io` callback is not an allowed redirect URI) |
 | Scope | `openid` |
 | Client Authentication | Send client credentials in body |
 | Header prefix | `Bearer` |
 
-The tool's own login window catches the redirect to `127.0.0.1:8080/callback`, so it does not
+The tool's own login window catches the redirect to `app.localhost:8080/callback`, so it does not
 matter that the gateway answers on that port. Between users, clear cookies for `127.0.0.1`
 (Postman: *Cookies* → delete `127.0.0.1:8180`; Insomnia: *Cookies* → clear) or the Keycloak
 session logs you in again as the previous user.

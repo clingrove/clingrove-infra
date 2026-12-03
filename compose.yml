@@ -177,10 +177,11 @@ services:
       KEYCLOAK_AVAILABILITYCHECK_TIMEOUT: 120s
       IMPORT_VARSUBSTITUTION_ENABLED: "true"
       IMPORT_REMOTESTATE_ENABLED: "true"
-      CLINGROVE_WEB_BASE_URL: http://127.0.0.1:8080
-      # Dev platform app address for the tenant-admin client (CLG-114). ASSUMPTION: E7
-      # may change the port.
-      CLINGROVE_PLATFORM_BASE_URL: http://127.0.0.1:8090
+      # Dev hostnames (CLG-123): both web apps are served only through the gateway on
+      # 8080; *.localhost resolves to loopback in browsers.
+      CLINGROVE_WEB_BASE_URL: http://app.localhost:8080
+      # Platform app address for the tenant-admin client (CLG-114).
+      CLINGROVE_PLATFORM_BASE_URL: http://platform.localhost:8080
       # Realm SMTP (base/00-realm.yaml): Mailpit in dev (K11). Real SMTP comes with
       # hosting (D-05).
       KC_SMTP_HOST: mailpit
@@ -296,6 +297,39 @@ services:
   # --- Profile 'apps' (CLG-100): service containers, built from sibling repos -----------
   # Start with `make up-apps` (builds the jars first; the Dockerfiles only copy them).
   # Actuator (8081) is never published.
+
+  # --- Example: how a service joins profile 'apps' (CLG-123) ---------------------------
+  # Copy, uncomment and adapt per service. Rules: image from GHCR (override with an env
+  # var), passwords only as Docker secrets (add them to the top-level `secrets:` and to
+  # secrets.manifest), network internal only, no published ports (traffic comes through
+  # the gateway; actuator 8081 is never published).
+  #
+  # tenant-admin:
+  #   image: ${TENANT_ADMIN_IMAGE:-ghcr.io/clingrove/clingrove-tenant-admin:latest}
+  #   restart: unless-stopped
+  #   profiles: [apps]
+  #   environment:
+  #     # iss in the tokens (public Keycloak address, A2); keys over the internal network.
+  #     KC_ISSUER_URI: http://127.0.0.1:8180/realms/clingrove
+  #     KC_JWK_SET_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs
+  #     TZ: UTC
+  #   secrets:
+  #     - db_tenant_admin_registry
+  #     - kc_tenant_admin_client_secret
+  #   networks:
+  #     - internal
+  #   depends_on:
+  #     postgres:
+  #       condition: service_healthy
+  #     rabbitmq:
+  #       condition: service_healthy
+  #     keycloak:
+  #       condition: service_healthy
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "curl -fsS http://localhost:8081/actuator/health/readiness || exit 1"]
+  #     interval: 10s
+  #     retries: 12
+  #     start_period: 40s
 
   gateway:
     build:
