@@ -109,6 +109,36 @@ Every published port is bound to `127.0.0.1`; nothing listens on other interface
 | `alloy`    | `grafana/alloy:v1.22.0`            | `127.0.0.1:12345` (debug UI)                                | `observability` |
 | `grafana`  | `grafana/grafana:13.3.2`           | `127.0.0.1:3000`                                            | `observability` |
 
+## Dev addresses
+
+The web apps and the API are reached only through the gateway on `127.0.0.1:8080`; the
+apps and services publish no ports of their own, and actuator ports (8081) are never
+published. Browsers resolve every `*.localhost` name to loopback, so no hosts-file entry is
+needed (for CLI tools that do not, use `127.0.0.1:8080`).
+
+| What | Address | Notes |
+|------|---------|-------|
+| Clinic web app | <http://app.localhost:8080> | `CLINGROVE_WEB_BASE_URL`: redirect URIs of `clingrove-web` |
+| Platform web app | <http://platform.localhost:8080> | `CLINGROVE_PLATFORM_BASE_URL`: redirect URIs of `clingrove-tenant-admin` |
+| API (gateway) | `http://127.0.0.1:8080/api/...` | profile `apps` (`make up-apps`) |
+| Keycloak | <http://127.0.0.1:8180> | own public address (A2), not behind the gateway; issuer `http://127.0.0.1:8180/realms/clingrove` |
+| Mailpit | <http://127.0.0.1:8025> | dev only; SMTP `mailpit:1025` on `internal` only |
+| Grafana | <http://127.0.0.1:3000> | profile `observability` (`make up-obs`) |
+
+### Adding a service to the apps profile
+
+`compose.yml` ends with a commented `tenant-admin` example. To add a service:
+
+1. Copy the block, uncomment it and set the image variable (`<SVC>_IMAGE`, default
+   `ghcr.io/clingrove/clingrove-<svc>:latest`).
+2. List its passwords under the top-level `secrets:` and in `secrets.manifest`, then run
+   `make init`. Never put passwords in `environment:`.
+3. Keep `profiles: [apps]`, network `internal` only and no `ports:`; add a gateway route if
+   it must be reachable from outside. Keep the `KC_ISSUER_URI` (public) /
+   `KC_JWK_SET_URI` (internal) pair as in the example.
+4. Add it to the `up-apps` and `down-apps` service lists in the `Makefile`.
+   `make logs-apps` picks up every `apps` service on its own.
+
 ## Credentials
 
 No password is written in this repo. `make init` creates each secret as a file in

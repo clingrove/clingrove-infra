@@ -80,6 +80,9 @@ down-apps: ## Stop profile 'apps' only (gateway, echo-stub); the rest of the sta
 	$(COMPOSE_APPS) stop gateway echo-stub
 	$(COMPOSE_APPS) rm -f gateway echo-stub
 
+logs-apps: ## Follow logs of profile 'apps' services (gateway, echo-stub, ...)
+	$(COMPOSE_APPS) logs -f $$({ $(COMPOSE_APPS) config --services; $(COMPOSE) config --services; } | sort | uniq -u)
+
 kc-apply: check-secrets check-keycloak-repo ## Apply the realm with keycloak-config-cli (idempotent; keycloak must be up)
 	$(COMPOSE) run --rm keycloak-config
 
