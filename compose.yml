@@ -15,11 +15,23 @@ secrets:
     file: ./secrets/kc_dev_user_password
   grafana_admin:
     file: ./secrets/grafana_admin
-  # tenant-admin (CLG-114)
+  # tenant-admin (CLG-114, CLG-130)
+  db_tenant_admin_owner:
+    file: ./secrets/db_tenant_admin_owner
+  db_tenant_admin_app:
+    file: ./secrets/db_tenant_admin_app
+  db_tenant_admin_platform:
+    file: ./secrets/db_tenant_admin_platform
   db_tenant_admin_registry:
     file: ./secrets/db_tenant_admin_registry
+  mq_tenant_admin:
+    file: ./secrets/mq_tenant_admin
   kc_tenant_admin_client_secret:
     file: ./secrets/kc_tenant_admin_client_secret
+  tenant_admin_field_key:
+    file: ./secrets/tenant_admin_field_key
+  tenant_admin_blind_key:
+    file: ./secrets/tenant_admin_blind_key
 
 volumes:
   clingrove_pgdata:
@@ -179,6 +191,9 @@ services:
       KEYCLOAK_AVAILABILITYCHECK_TIMEOUT: 120s
       IMPORT_VARSUBSTITUTION_ENABLED: "true"
       IMPORT_REMOTESTATE_ENABLED: "true"
+      # Files are imported one by one: without no-delete, importing dev/10-dev.yaml deletes
+      # the clients created by base/*.yaml (same setting as clingrove-keycloak ci/compose.yml).
+      IMPORT_MANAGED_CLIENT: no-delete
       # Dev hostnames (CLG-123): both web apps are served only through the gateway on
       # 8080; *.localhost resolves to loopback in browsers.
       CLINGROVE_WEB_BASE_URL: http://app.localhost:8080
@@ -189,6 +204,9 @@ services:
       KC_SMTP_HOST: mailpit
       KC_SMTP_PORT: "1025"
       KC_SMTP_FROM: no-reply@clingrove.local
+      KC_SMTP_FROM_NAME: Clingrove
+      KC_SMTP_STARTTLS: "false"
+      KC_SMTP_AUTH: "false"
       TZ: UTC
     secrets:
       - kc_admin
@@ -300,38 +318,56 @@ services:
   # Start with `make up-apps` (builds the jars first; the Dockerfiles only copy them).
   # Actuator (8081) is never published.
 
-  # --- Example: how a service joins profile 'apps' (CLG-123) ---------------------------
-  # Copy, uncomment and adapt per service. Rules: image from GHCR (override with an env
-  # var), passwords only as Docker secrets (add them to the top-level `secrets:` and to
-  # secrets.manifest), network internal only, no published ports (traffic comes through
-  # the gateway; actuator 8081 is never published).
-  #
-  # tenant-admin:
-  #   image: ${TENANT_ADMIN_IMAGE:-ghcr.io/clingrove/clingrove-tenant-admin:latest}
-  #   restart: unless-stopped
-  #   profiles: [apps]
-  #   environment:
-  #     # iss in the tokens (public Keycloak address, A2); keys over the internal network.
-  #     KC_ISSUER_URI: http://127.0.0.1:8180/realms/clingrove
-  #     KC_JWK_SET_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs
-  #     TZ: UTC
-  #   secrets:
-  #     - db_tenant_admin_registry
-  #     - kc_tenant_admin_client_secret
-  #   networks:
-  #     - internal
-  #   depends_on:
-  #     postgres:
-  #       condition: service_healthy
-  #     rabbitmq:
-  #       condition: service_healthy
-  #     keycloak:
-  #       condition: service_healthy
-  #   healthcheck:
-  #     test: ["CMD-SHELL", "curl -fsS http://localhost:8081/actuator/health/readiness || exit 1"]
-  #     interval: 10s
-  #     retries: 12
-  #     start_period: 40s
+  # --- How a service joins profile 'apps' (CLG-123): tenant-admin below is the pattern. ---
+  # Image from a registry via an env var (or built from the sibling repo), passwords only as
+  # Docker secrets (top-level `secrets:` + secrets.manifest), network internal only, no
+  # published ports (traffic comes through the gateway; actuator 8081 is never published).
+  # Logs: Alloy labels every container of this project by its compose service name, so no
+  # extra labels are needed (same as gateway and echo-stub).
+
+  tenant-admin:
+    # Built from the sibling repo (jar first: `make up-apps` runs bootJar). Set
+    # TENANT_ADMIN_IMAGE to run a published image instead (make up-apps pulls it, no build).
+    build:
+      context: ${CLINGROVE_TENANT_ADMIN_DIR:-../clingrove-tenant-admin}
+    image: ${TENANT_ADMIN_IMAGE:-clingrove-tenant-admin:dev}
+    restart: unless-stopped
+    profiles: [apps]
+    environment:
+      # iss in the tokens (public Keycloak address, A2); keys over the internal network.
+      KC_ISSUER_URI: http://127.0.0.1:8180/realms/clingrove
+      KC_JWK_SET_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs
+      KC_BASE_URL: http://keycloak:8080
+      # One JDBC URL for all four logins (app, owner/Flyway, platform, registry); users
+      # are fixed in the service config, passwords come from /run/secrets.
+      DB_URL: jdbc:postgresql://postgres:5432/clingrove_tenant_admin
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      TZ: UTC
+    secrets:
+      - db_tenant_admin_app
+      - db_tenant_admin_owner
+      - db_tenant_admin_platform
+      - db_tenant_admin_registry
+      - mq_tenant_admin
+      - kc_tenant_admin_client_secret
+      - tenant_admin_field_key
+      - tenant_admin_blind_key
+    # No published ports: the gateway reaches it at http://tenant-admin:8080.
+    networks:
+      - internal
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8081/actuator/health/readiness || exit 1"]
+      interval: 10s
+      retries: 12
+      start_period: 40s
 
   gateway:
     build:
@@ -343,6 +379,11 @@ services:
       # iss in the tokens (Keycloak's own address, A2); keys over the internal network.
       KC_ISSUER_URI: http://127.0.0.1:8180/realms/clingrove
       KC_JWK_SET_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs
+      # Platform host allow-list (CLG-125), dev value. The gateway is published on 127.0.0.1
+      # only, but Docker Desktop hands host requests over from the bridge gateway (172.x.0.1,
+      # subnet picked by Docker), so the default 127.0.0.1/32 would answer 404 to the host.
+      # Staging/production set real admin CIDRs.
+      PLATFORM_ALLOWED_CIDRS: 127.0.0.1/32,::1/128,172.16.0.0/12
       TZ: UTC
     # Single entry point for app and API (same origin, no CORS). Keycloak is not routed here.
     ports:

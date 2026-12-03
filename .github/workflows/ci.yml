@@ -185,7 +185,8 @@ jobs:
         env:
           # Throwaway CI hashes: let the rabbitmq container user read the definitions file.
           RABBITMQ_DEFINITIONS_MODE: "644"
-        run: make up-apps
+        # E3 needs only the gateway and echo-stub; tenant-admin (CLG-130) is not checked out here.
+        run: make up-apps APPS_SERVICES="gateway echo-stub"
       - name: E3 end-to-end test
         run: make test-e3
       - name: Logs on failure
