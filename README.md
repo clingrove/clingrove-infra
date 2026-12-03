@@ -108,6 +108,7 @@ Every published port is bound to `127.0.0.1`; nothing listens on other interface
 | `loki`     | `grafana/loki:3.7.11`              | none (internal `http://loki:3100`)                          | `observability` |
 | `alloy`    | `grafana/alloy:v1.22.0`            | `127.0.0.1:12345` (debug UI)                                | `observability` |
 | `grafana`  | `grafana/grafana:13.3.2`           | `127.0.0.1:3000`                                            | `observability` |
+| `tenant-admin` | built from `../clingrove-tenant-admin` (or `$TENANT_ADMIN_IMAGE`) | none (gateway -> `http://tenant-admin:8080`; actuator 8081 not published) | `apps` |
 
 ## Dev addresses
 
@@ -125,18 +126,42 @@ needed (for CLI tools that do not, use `127.0.0.1:8080`).
 | Mailpit | <http://127.0.0.1:8025> | dev only; SMTP `mailpit:1025` on `internal` only |
 | Grafana | <http://127.0.0.1:3000> | profile `observability` (`make up-obs`) |
 
+### tenant-admin in the apps profile (CLG-130)
+
+`make up-apps` starts the stack, then `gateway`, `echo-stub` and `tenant-admin`, and waits
+until all are healthy (tenant-admin: `/actuator/health/readiness` on 8081, inside the
+container). tenant-admin is reached only through the gateway:
+
+| Host | Path | Role |
+|------|------|------|
+| `platform.localhost:8080` | `/api/v1/platform/**` | `SUPER_USER` |
+| `app.localhost:8080` | `/api/v1/admin/**` | `ORG_ADMIN` |
+
+- Default: the jar is built from the sibling repo (`CLINGROVE_TENANT_ADMIN_DIR`, default
+  `../clingrove-tenant-admin`; needs `gpr.user`/`gpr.key` like the gateway), then the image
+  `clingrove-tenant-admin:dev`.
+- Published image instead: `make up-apps TENANT_ADMIN_IMAGE=ghcr.io/clingrove/clingrove-tenant-admin:<tag>`
+  (pulled, nothing built; the sibling repo is not needed).
+- Without tenant-admin: `make up-apps APPS_SERVICES="gateway echo-stub"` (CI `e3-e2e`).
+- Secrets (Docker secrets, `make init`): `db_tenant_admin_app|owner|platform|registry`,
+  `mq_tenant_admin`, `kc_tenant_admin_client_secret`, `tenant_admin_field_key`,
+  `tenant_admin_blind_key`. Logs: `make logs-apps` or `make logs s=tenant-admin`; Alloy labels
+  them `service=tenant-admin` like every other container.
+- The gateway's platform-host IP allow-list is `127.0.0.1/32,::1/128,172.16.0.0/12` in dev:
+  Docker Desktop hands host requests over from the bridge gateway (172.x.0.1).
+
 ### Adding a service to the apps profile
 
-`compose.yml` ends with a commented `tenant-admin` example. To add a service:
+`tenant-admin` in `compose.yml` is the pattern. To add a service:
 
-1. Copy the block, uncomment it and set the image variable (`<SVC>_IMAGE`, default
-   `ghcr.io/clingrove/clingrove-<svc>:latest`).
+1. Copy the block and set the image variable (`<SVC>_IMAGE`), or build from the sibling
+   repo as tenant-admin does.
 2. List its passwords under the top-level `secrets:` and in `secrets.manifest`, then run
    `make init`. Never put passwords in `environment:`.
 3. Keep `profiles: [apps]`, network `internal` only and no `ports:`; add a gateway route if
    it must be reachable from outside. Keep the `KC_ISSUER_URI` (public) /
    `KC_JWK_SET_URI` (internal) pair as in the example.
-4. Add it to the `up-apps` and `down-apps` service lists in the `Makefile`.
+4. Add it to `APPS_SERVICES` in the `Makefile` (and its build step to `up-apps`).
    `make logs-apps` picks up every `apps` service on its own.
 
 ## Credentials
