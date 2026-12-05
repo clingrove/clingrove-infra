@@ -1,0 +1,17 @@
+services:
+  web-clinic:
+    profiles: [apps]
+    build:
+      context: ../clingrove-web
+      dockerfile: Dockerfile.dev
+      args:
+        APP: clinic
+    networks: [internal]
+  web-platform:
+    profiles: [apps]
+    build:
+      context: ../clingrove-web
+      dockerfile: Dockerfile.dev
+      args:
+        APP: platform
+    networks: [internal]

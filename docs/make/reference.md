@@ -1,0 +1,114 @@
+# make reference
+
+Every `make` shortcut in the `Makefile`, the settings you can change, and which shortcuts
+run which. Part of the [clingrove-infra docs](../overview.md). New to `make`? Start with
+[make and the Makefile](README.md#what-they-are).
+
+Type `make` alone to print every shortcut with a one-line description.
+
+**Contents**
+
+- [Main shortcuts](#main-shortcuts)
+- [Helper shortcuts](#helper-shortcuts)
+- [Occasional shortcuts](#occasional-shortcuts)
+- [Settings](#settings)
+- [Which shortcuts run which](#which-shortcuts-run-which)
+
+The `Makefile` has 32 shortcuts. They fall into three groups:
+
+- **Main**: the ones you type day to day.
+- **Helpers**: checks and steps that the main shortcuts run for you. You rarely type them.
+- **Occasional**: for looking inside, fixing or testing a running stack.
+
+## Main shortcuts
+
+| You type | When | What happens |
+|---|---|---|
+| `make doctor` | First time, or when something won't start | Checks that Docker, Compose v2, `make`, `openssl`, `jq` and `curl` are installed. Also checks that ports 5432, 5672, 15672, 8180 and 3000 are free, or used by this stack. Changes nothing. |
+| `make init` | First time, and after a new secret is added to `secrets.manifest` | Creates every secret file listed in `secrets.manifest` that doesn't exist yet in `secrets/`, with a random value. Existing files are never overwritten. |
+| `make up` | Daily | Checks secrets and the Keycloak repo, builds the RabbitMQ users file, starts postgres, rabbitmq, keycloak and mailpit, waits until they're healthy, then loads the login realm (`kc-apply`). |
+| `make up-obs` | When you want to see logs in Grafana | Same as `up`, plus Loki, Alloy and Grafana (Grafana on `127.0.0.1:3000`). |
+| `make up-apps` | To run the real app | Runs `up`, builds the gateway, echo-stub and tenant-admin from the sibling repos (Gradle, then Docker image), and starts them. The gateway answers on `127.0.0.1:8080`. Needs Java 21 and a GitHub token, see [Once per machine](../running/README.md#1-once-per-machine). |
+| `make test` | After `up` | Runs the four stack tests in a row: `test-db`, `test-keycloak`, `test-keycloak-config`, `test-mailpit`. |
+| `make test-e3` | After `up-apps` | End-to-end test (`scripts/test-e3.sh`): 15 checks of real logins through Keycloak and requests through the gateway. |
+| `make down` | End of the day | Stops and removes all containers, every profile included. Data in the volumes is kept. |
+| `make reset` | To start again from empty databases | Like `down`, but also **deletes all volumes** (database, RabbitMQ, Loki, Grafana data). Asks you to type `yes` first. `secrets/` is kept. |
+| `make ci` | Before you push | Runs the same checks as CI: `init`, `config`, `lint`, `gitleaks`. Needs `yamllint`; `gitleaks` is skipped if it isn't installed. |
+
+## Helper shortcuts
+
+You can type these too, but the main shortcuts already run them.
+
+| Shortcut | Run by | What it does |
+|---|---|---|
+| `check-secrets` | `rabbit-definitions`, `kc-apply` | Fails and lists the names of any secret in `secrets.manifest` whose file is missing or empty. Tells you to run `make init`. |
+| `check-keycloak-repo` | `up`, `up-obs`, `kc-apply` | Fails unless `../clingrove-keycloak/realm/base` exists (or `CLINGROVE_KEYCLOAK_DIR`). The realm files come from there. |
+| `check-gateway-repo` | `up-apps` | Fails unless `../clingrove-api-gateway` is there, with its `gradlew` and `dev/echo-stub/Dockerfile`. |
+| `check-tenant-admin-repo` | `up-apps` | Fails unless `../clingrove-tenant-admin` is there. Skipped when `TENANT_ADMIN_IMAGE` is set or tenant-admin isn't in `APPS_SERVICES`. |
+| `rabbit-definitions` | `up`, `up-obs` | Runs `scripts/render-rabbitmq-definitions.sh`. It writes `generated/rabbitmq-definitions.json`: the RabbitMQ users (one per service, from `db/services.txt`), their password hashes and permissions. RabbitMQ reads this file at every start. |
+| `kc-apply` | `up`, `up-obs` | Runs the one-shot `keycloak-config` container, which loads the realm files into Keycloak and exits. Safe to run again: only what changed is applied. Keycloak must already be running. |
+| `config` | `ci` | `docker compose config -q`: checks that `compose.yml` is valid. Prints nothing if it is. |
+| `lint` | `ci` | `yamllint` on `compose.yml`, `.github/` and `config/`: checks YAML style and syntax. |
+| `gitleaks` | `ci` | Scans the git history for passwords or keys committed by mistake. Skipped with a message if `gitleaks` isn't installed (CI still runs it). |
+| `help` | `make` with nothing after it | Prints every shortcut with its description. |
+
+## Occasional shortcuts
+
+| Shortcut | When | What it does |
+|---|---|---|
+| `ps` | Is it running? | Lists the stack's containers, every profile included, with their state and health. |
+| `logs` | Something fails | Follows the logs of all services. Add `s=<service>` for one, e.g. `make logs s=keycloak`. Stop with Ctrl+C. |
+| `logs-apps` | An app fails | Follows the logs of the `apps` services only (gateway, echo-stub, tenant-admin). |
+| `down-apps` | Restart only the apps | Stops and removes gateway, echo-stub and tenant-admin. Postgres, RabbitMQ and Keycloak keep running, so the next `up-apps` is faster. |
+| `psql` | Look at the database | Opens a SQL prompt in the postgres container as the `postgres` superuser. |
+| `db-bootstrap` | After adding a service to `db/services.txt` or a role to `db/extra-roles.txt` | Runs `db/bootstrap.sh` again on the running postgres. It creates any missing database or role and fixes their grants. Safe to repeat. (The bootstrap runs on its own only when the volume is empty.) |
+| `loki-ready` | After `up-obs`, before you look at logs | Waits until Loki answers `/ready`. Loki has no healthcheck, so this checks it from a temporary container on the `internal` network. |
+| `test-db` | After changing `db/` | `tests/db-isolation.sh`: logs in as each service's database roles and checks they reach only their own database, with the right rights. |
+| `test-keycloak` | After changing Keycloak settings | `tests/keycloak-smoke.sh`: creates a test realm, restarts Keycloak and checks the realm is still there (Keycloak stores its data in postgres). |
+| `test-keycloak-config` | After changing realm files | `tests/keycloak-config.sh`: runs `kc-apply` twice (both must succeed), then checks the `clingrove` realm, its signing keys and the token issuer address. |
+| `test-mailpit` | After changing email settings | `tests/mailpit.sh`: asks Keycloak to send a password-reset email to `doctor.a@dev.local` and waits for it in Mailpit. |
+| `test-apps` | After `up-apps` | `tests/apps-smoke.sh`: gets a token for `doctor.a@dev.local`, calls the gateway, and checks echo-stub answers through it (and isn't reachable directly). |
+
+## Settings
+
+Some shortcuts read a setting. To change it, add `NAME=value` after the command, e.g.
+`make up-apps APPS_SERVICES="gateway echo-stub"`, or set it in your environment.
+
+| Setting | Default | Change it when |
+|---|---|---|
+| `CLINGROVE_KEYCLOAK_DIR` | `../clingrove-keycloak` | That repo is cloned somewhere else |
+| `CLINGROVE_GATEWAY_DIR` | `../clingrove-api-gateway` | Same, for the gateway repo |
+| `CLINGROVE_TENANT_ADMIN_DIR` | `../clingrove-tenant-admin` | Same, for the tenant-admin repo |
+| `TENANT_ADMIN_IMAGE` | empty: build from source | You want a published image instead of building one |
+| `APPS_SERVICES` | `gateway echo-stub tenant-admin` | You want to start fewer apps |
+| `s` | empty: all services | `make logs` should show one service only |
+| `RESET_CONFIRM` | empty: ask | `yes` skips the question in `make reset` (used in CI) |
+| `CLINGROVE_ENV` | `dev` | Read by `compose.yml`: which realm files to load |
+| `COMPOSE` | `docker compose` | You need a different Compose command, e.g. another compose file: `COMPOSE="docker compose -f my-compose.yml --project-directory ."` |
+
+## Which shortcuts run which
+
+What `make up-apps` runs, in order. Read top to bottom. Indented lines are shortcuts that a shortcut runs first.
+
+```text
+make up-apps
+├── check-gateway-repo        is ../clingrove-api-gateway there?
+├── check-tenant-admin-repo   is ../clingrove-tenant-admin there?
+├── up
+│   ├── rabbit-definitions
+│   │   ├── check-secrets     do all secret files exist?
+│   │   └── build the RabbitMQ users file
+│   ├── check-keycloak-repo   is ../clingrove-keycloak there?
+│   ├── docker compose up     postgres, rabbitmq, keycloak, mailpit
+│   └── kc-apply              load the realm into Keycloak
+└── build the jars and images, then docker compose up gateway, echo-stub, tenant-admin
+```
+
+Other chains:
+
+| Shortcut | Runs first | Then |
+|---|---|---|
+| `up-obs` | `rabbit-definitions`, `check-keycloak-repo` | starts the core stack plus Loki, Alloy, Grafana, then `kc-apply` |
+| `kc-apply` | `check-secrets`, `check-keycloak-repo` | runs the one-shot `keycloak-config` |
+| `ci` | `init`, `config`, `lint`, `gitleaks` | nothing else |
+| `test` | `test-db`, `test-keycloak`, `test-keycloak-config`, `test-mailpit` | nothing else |

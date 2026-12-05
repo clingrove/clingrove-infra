@@ -1,7 +1,9 @@
 # clingrove-infra
 
-The local Docker Compose dev stack for Clingrove. This README is the only developer guide
-for the repo.
+The local Docker Compose dev stack for Clingrove. This README is the reference for the repo.
+Step-by-step guides and topic explanations start at [docs/overview.md](docs/overview.md); to
+get the stack running, start with
+[Running the Clingrove stack locally](docs/running/README.md).
 
 ## Purpose
 
@@ -413,7 +415,7 @@ the only POST rule is the upload route (20 MB), and the role check runs before t
 
 ### E3 demo (real login and MFA)
 
-`docs/e3-demo.md` (CLG-109) is the manual E3 demo: a person logs in through the real
+`docs/demos/e3-demo.md` (CLG-109) is the manual E3 demo: a person logs in through the real
 `clingrove-web` client (Authorization Code + PKCE S256) in Postman or Insomnia, never
 `clingrove-dev-cli` (G4); TOTP is asked only for users with `MFA_REQUIRED` (K5). It holds the
 client settings, four steps and the results table of the last run.
@@ -432,7 +434,7 @@ seven jobs as required checks on `main`:
 | `e3-e2e`         | checks out `clingrove-keycloak` and `clingrove-api-gateway` next to this repo, `make up-apps` (builds the gateway jars), `make test-e3`, always `down -v`. Needs repo secrets `CLINGROVE_GATEWAY_TOKEN` (Contents: read on `clingrove-api-gateway`) and `GPR_READ_USER` / `GPR_READ_TOKEN` (read:packages) |
 
 Reproduce the static checks locally with `make ci`. The last end-to-end demo is recorded
-in `docs/e2-demo.md`.
+in `docs/demos/e2-demo.md`.
 
 ## Troubleshooting
 
