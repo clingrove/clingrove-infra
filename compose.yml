@@ -150,6 +150,9 @@ services:
       - kc_admin
     volumes:
       - ./config/keycloak/entrypoint.sh:/opt/clingrove/entrypoint.sh:ro
+      # Clingrove login theme (CLG-160) from the sibling repo clingrove-keycloak; the realm
+      # sets loginTheme: clingrove. start-dev disables the theme cache: CSS edits show on reload.
+      - ${CLINGROVE_KEYCLOAK_DIR:-../clingrove-keycloak}/themes/clingrove:/opt/keycloak/themes/clingrove:ro
     # Management port 9000 (health) stays internal.
     ports:
       - "127.0.0.1:8180:8080"

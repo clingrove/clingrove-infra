@@ -339,7 +339,9 @@ run `chmod a+r generated/rabbitmq-definitions.json` there (dev only).
 The `clingrove` realm is applied by keycloak-config-cli in every environment (K8); the
 Keycloak `--import-realm` option is not used. The realm files live in the sibling repo
 `clingrove-keycloak`, mounted read-only at `/config`
-(`${CLINGROVE_KEYCLOAK_DIR:-../clingrove-keycloak}/realm`).
+(`${CLINGROVE_KEYCLOAK_DIR:-../clingrove-keycloak}/realm`). The login theme from the same repo
+(`themes/clingrove`, CLG-160; realm `loginTheme: clingrove`) is mounted read-only into the
+`keycloak` service at `/opt/keycloak/themes/clingrove`.
 
 - `realm/base/*.yaml` is always imported; `realm/dev/*.yaml` too when `CLINGROVE_ENV=dev`
   (the default). Files are imported in name order, base first.
