@@ -5,9 +5,6 @@ and the web app in VS Code, so you can debug and change their code, while everyt
 else keeps running in Docker. Part of [Running the Clingrove stack locally](README.md)
 in the [clingrove-infra docs](../overview.md).
 
-> **Status: planned, not built yet.** This page explains the design. `make up-ide` and
-> `make ide-env` don't exist yet; until they do, use `make up-apps`.
-
 **Contents**
 
 - [Why](#why)
@@ -24,7 +21,7 @@ in the [clingrove-infra docs](../overview.md).
 - [Adding a new service, e.g. patient](#adding-a-new-service-eg-patient)
 - [Why the gateway stays in Docker](#why-the-gateway-stays-in-docker)
 - [Later: services calling each other](#later-services-calling-each-other)
-- [Still to check when building it](#still-to-check-when-building-it)
+- [Decisions and open points](#decisions-and-open-points)
 
 ## Why
 
@@ -156,8 +153,9 @@ small file lists every service that can run in the IDE, `config/ide-services.txt
 ```text
 # service       port   management   gateway setting
 tenant-admin    8090   8091         TENANT_ADMIN_URI
-patient         8092   8093         PATIENT_URI        # added when patient exists
 ```
+
+Today it has one line. patient gets `patient 8092 8093 PATIENT_URI` when it exists.
 
 | Column | Meaning |
 |---|---|
@@ -209,13 +207,27 @@ gets a default:
   gateway:
     environment:
       TENANT_ADMIN_URI: ${TENANT_ADMIN_URI:-http://tenant-admin:8080}
+      WEB_CLINIC_URI: ${WEB_CLINIC_URI:-http://web-clinic:8080}
+      WEB_PLATFORM_URI: ${WEB_PLATFORM_URI:-http://web-platform:8080}
+      SPRING_CLOUD_GATEWAY_SERVER_WEBFLUX_HTTPCLIENT_RESPONSETIMEOUT: ${GATEWAY_RESPONSE_TIMEOUT:-10s}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 ```
 
 Read it as: *"use the value `make` gives; if it gives none, use the container"*.
 
-- `make up-apps` gives none, so everything stays as today.
+- `make up-apps` gives none, so everything stays as in the full stack.
 - `make up-ide IDE="tenant-admin"` gives
-  `TENANT_ADMIN_URI=http://host.docker.internal:8090`, taken from the service table.
+  `TENANT_ADMIN_URI=http://host.docker.internal:8090`, taken from the service table,
+  and `WEB_CLINIC_URI` / `WEB_PLATFORM_URI` pointing at ports 4200 and 4201.
+
+`extra_hosts` makes `host.docker.internal` work on Linux too; Docker Desktop already
+knows the name.
+
+**The waiting time.** The gateway waits 10 seconds for a service, then answers 504. A
+request held at a breakpoint would fail after 10 seconds, so `make up-ide` also gives
+`GATEWAY_RESPONSE_TIMEOUT=10m`. Only this waiting time changes: CSP, rate limit, token
+and role checks stay as in production. `make up-apps` gives none: back to 10 seconds.
 
 ## Fix 2: each IDE service's addresses
 
@@ -240,24 +252,38 @@ The settings follow **one pattern for every service**:
 | Database | `postgres:5432/clingrove_<service>` | `127.0.0.1:5432/clingrove_<service>` |
 | RabbitMQ | `rabbitmq:5672` | `127.0.0.1:5672` |
 | Keycloak | `keycloak:8080` | `127.0.0.1:8180` |
-| Passwords and keys | Files in `/run/secrets/` | The same files, in this repo's `secrets/` folder |
+| Passwords and keys | Files in `/run/secrets/` | The same files, in this repo's `secrets/` folder, named by `CLINGROVE_SECRETS_DIR` |
 
-A service with **extra settings** gets a small file with only those extras,
-`config/ide/<service>.env`. tenant-admin has one: it reads its two encryption keys and
-its registry password from fixed `/run/secrets/…` paths, which must point at `secrets/`
-instead.
+Secrets need **one setting**, `CLINGROVE_SECRETS_DIR`: the folder the service reads its
+secret files from. In Docker it isn't set and the service uses `/run/secrets`; in your IDE
+it is this repo's `secrets/` folder, as it is: no copies, no subfolders. tenant-admin reads
+all eight of its secrets from it (CLG-150).
+
+A service that needs **extra, non-secret settings** in the IDE can get a small file with
+only those, `config/ide/<service>.env`, one `KEY=value` per line. None needs one today.
 
 **You don't type these.** `make ide-env` prints them for one service, ready to paste
 into IntelliJ's run configuration under **Environment variables**:
 
 ```text
-make ide-env s=tenant-admin
-make ide-env s=patient
+$ make ide-env s=tenant-admin
+SERVER_PORT=8090
+MANAGEMENT_SERVER_PORT=8091
+DB_URL=jdbc:postgresql://127.0.0.1:5432/clingrove_tenant_admin
+RABBITMQ_HOST=127.0.0.1
+RABBITMQ_PORT=5672
+KC_ISSUER_URI=http://127.0.0.1:8180/realms/clingrove
+KC_JWK_SET_URI=http://127.0.0.1:8180/realms/clingrove/protocol/openid-connect/certs
+KC_BASE_URL=http://127.0.0.1:8180
+TZ=UTC
+CLINGROVE_SECRETS_DIR=C:/clingrove/clingrove-infra/secrets
 ```
 
-It prints addresses and the **paths** to secret files, **never the passwords**: the
-service reads the files itself, as it does from `/run/secrets/` in Docker. You paste
-once per service; the run configuration keeps them.
+It prints addresses and the **path** to the secrets folder, **never the passwords**: the
+service reads the files itself, as it does from `/run/secrets/` in Docker. The path is
+absolute, with forward slashes, so it works on Windows too. Then come the lines of
+`config/ide/<service>.env`, if that file exists. An unknown `s=` stops with the valid
+names. You paste once per service; the run configuration keeps them.
 
 The web app needs no settings: it only talks to the gateway, at its own address.
 
@@ -272,27 +298,33 @@ sequenceDiagram
   participant D as Docker
 
   You->>M: make up-ide IDE="tenant-admin"
-  M->>D: start the core: postgres, rabbitmq, keycloak, mailpit (as make up)
   M->>T: look up each service in IDE=
   T-->>M: tenant-admin: port 8090, setting TENANT_ADMIN_URI
-  M->>M: Docker list = all services minus IDE=
+  M->>D: stop and remove the tenant-admin, web-clinic, web-platform containers
+  M->>D: start the core: postgres, rabbitmq, keycloak, mailpit (as make up)
+  M->>M: Docker list = all services minus IDE= minus the web apps
   M->>D: build and start the Docker list
-  M->>D: start the gateway with TENANT_ADMIN_URI, WEB_CLINIC_URI, WEB_PLATFORM_URI → host.docker.internal
+  M->>D: gateway: TENANT_ADMIN_URI, WEB_CLINIC_URI, WEB_PLATFORM_URI → host.docker.internal, timeout 10m
   M-->>You: "Now start tenant-admin in your IDE (port 8090), and the web app"
 ```
 
-1. **You run it**, naming the services for your IDE.
-2. **It starts the core**, exactly as `make up` does: checks, secrets, RabbitMQ users,
-   postgres, RabbitMQ, Keycloak, Mailpit, the realm.
-3. **It looks up each service in `IDE=`** in the service table. An unknown name stops
-   it with an error listing the valid names.
-4. **The table gives** the service's port and gateway setting.
-5. **It works out the Docker list:** every business service **minus** the ones in
-   `IDE=`.
-6. **It builds and starts the Docker list**, as `make up-apps` does for them.
-7. **It starts the gateway** with the addresses of the IDE services and the web app
-   pointing at `host.docker.internal`.
-8. **It tells you** what to start in your IDEs, and on which ports.
+1. **You run it**, naming the services for your IDE. `IDE=` may be empty: then only the
+   web apps leave Docker.
+2. **It looks up each service in `IDE=`** in the service table. An unknown name stops
+   it with an error listing the valid names, before anything changes.
+3. **The table gives** the service's port and gateway setting.
+4. **It stops and removes the containers** of the services in `IDE=` and of the web
+   apps, so each one runs in exactly one place.
+5. **It runs `make up-apps` for the rest:** the core, exactly as `make up` does (checks,
+   secrets, RabbitMQ users, postgres, RabbitMQ, Keycloak, Mailpit, the realm), then
+   builds and starts the Docker list: every app **minus** the ones in `IDE=` **minus**
+   the web apps.
+6. **The gateway gets** the addresses of the IDE services and the web apps pointing at
+   `host.docker.internal`, and a 10-minute response timeout.
+7. **It tells you** what to start in your IDEs, and on which ports.
+
+`make up-apps` afterwards puts everything back in Docker: it starts every app again and
+recreates the gateway with the container addresses and the 10-second timeout.
 
 ## One request, start to end
 
@@ -365,7 +397,11 @@ comes back to `app.localhost:8080`.
 6. **Edit code.** IntelliJ and VS Code reload it.
 7. **Switching services**, e.g. to patient: stop tenant-admin in IntelliJ, then
    `make up-ide IDE="patient"`. tenant-admin moves back into Docker, patient moves out.
-8. **Done for the day:** stop the apps in your IDEs, then `make down`.
+8. **Back to the full stack:** stop the apps in your IDEs, then `make up-apps`.
+9. **Done for the day:** stop the apps in your IDEs, then `make down`.
+
+`make test-e3` needs the full stack: in IDE mode it stops at once with "run make
+up-apps first", because its check 12 expects the gateway's 10-second timeout.
 
 If a service in `IDE=` isn't running in your IDE, requests for it fail: the gateway
 answers with an error, because nothing listens on that port.
@@ -381,7 +417,8 @@ When patient exists, four steps make it work in IDE mode:
    `${PATIENT_URI:http://patient:8080}`, the same pattern as tenant-admin. In
    `compose.yml`, pass it to the gateway the same way:
    `PATIENT_URI: ${PATIENT_URI:-http://patient:8080}`.
-4. **Only if patient needs extra settings:** add `config/ide/patient.env`.
+4. **Only if patient needs extra, non-secret settings:** add `config/ide/patient.env`.
+   Its secrets come from `CLINGROVE_SECRETS_DIR`, like tenant-admin's.
 
 Then `make up-ide IDE="patient"` works.
 
@@ -407,16 +444,16 @@ tenant-admin, that call can cross the Docker/IDE border too, and needs the same
 treatment: an address setting with a default, set by `make up-ide` from the service
 table.
 
-## Still to check when building it
+## Decisions and open points
 
 | Point | Why |
 |---|---|
-| The web dev server may refuse the name `app.localhost` ("host not allowed") | Angular's dev server checks which names it answers to; it may need `--allowed-hosts` |
+| The web dev server may refuse the gateway's requests ("host not allowed") | **Done in CLG-147:** the dev servers allow `host.docker.internal` (`allowedHosts` in `angular.json`) |
 | Live reload goes through the gateway | The page opens its live-reload WebSocket at `ws://app.localhost:8080`, through the gateway; it should pass, to be tested in CLG-147. If the gateway doesn't pass it, the page falls back to `ws://localhost:4200`, which the CSP blocks: live reload stops, the app keeps working, refresh with F5 until a gateway task fixes it |
 | The gateway's CSP applies to the dev server's pages | **Decided: it stays exactly as in production.** No `localhost:4200`/`4201`, no `'unsafe-eval'`, no dev-only CSP setting, so your laptop shows the same CSP problems the real stack would. A CSP error found in IDE mode is fixed in the app or the gateway, never by loosening the CSP for dev |
-| The gateway's 10-second timeout vs breakpoints | **Decided: `make up-ide` raises it to 10 minutes.** The gateway waits 10s for a service, then answers 504, so a request held at a breakpoint would fail after 10s. `make up-ide` sets `GATEWAY_RESPONSE_TIMEOUT=10m`; `make up-apps` keeps 10s. Only this waiting time changes: security checks stay as in production (CLG-148) |
+| The gateway's 10-second timeout vs breakpoints | **Done: `make up-ide` raises it to 10 minutes** (CLG-148), see [Fix 1](#fix-1-the-gateways-address-book). Checked by hand: a request held 2 minutes still gets its answer. `make up-apps` keeps 10s. Only this waiting time changes: security checks stay as in production |
 | Another postgres on port 5432 | **Decided: documented, no code change.** A service in your IDE reaches postgres at `127.0.0.1:5432`. If a postgres installed on your computer holds 5432, `make up-ide` fails ("port already allocated"); if Docker's postgres is moved to another port, the IDE service silently connects to the wrong postgres. Run `make doctor` first and stop the other postgres; never move Docker's postgres port in IDE mode (CLG-149) |
 | The gateway's rate limit on page loads | It applies to every route, web files included: 20 requests at once, then 10 per second, per IP, before login. A dev-server page load sends more files than the production build and may get 429. To be measured in CLG-147; if it trips, a separate gateway task adds a higher limit for dev |
 | The gateway waits for echo-stub before starting | echo-stub stays in Docker in IDE mode: it's small, and `make test-e3` keeps working |
 | Windows Firewall | May ask once to let Docker reach Java and Node on your computer |
-| tenant-admin's three fixed `/run/secrets/…` paths | They go in `config/ide/tenant-admin.env`; the exact setting names come from its `application.yml` |
+| tenant-admin's secret files | **Done in CLG-150:** tenant-admin reads every secret from `CLINGROVE_SECRETS_DIR`, so it needs no `config/ide/tenant-admin.env` |

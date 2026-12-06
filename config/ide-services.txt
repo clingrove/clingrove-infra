@@ -1,0 +1,6 @@
+# Services that can run in your IDE (make up-ide IDE="...", make ide-env s=...), CLG-148.
+# See docs/running/ide.md "The service table". Ports start at 8090/8091, +2 per service.
+# Optional non-secret extras for a service: config/ide/<service>.env (KEY=value lines).
+#
+# service       port   management   gateway setting
+tenant-admin    8090   8091         TENANT_ADMIN_URI

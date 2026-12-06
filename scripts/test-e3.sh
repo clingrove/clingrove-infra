@@ -41,6 +41,12 @@ for s in gateway echo-stub keycloak; do
   [[ -n "$(docker compose --profile apps ps -q --status running "$s" 2>/dev/null)" ]] ||
     die "$s is not running (start it with: make up-apps)"
 done
+# IDE mode (make up-ide) runs the gateway with a 10-minute timeout, so check 12 can't pass.
+gw_timeout="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' \
+    "$(docker compose --profile apps ps -q gateway)" 2>/dev/null |
+  sed -n 's/^SPRING_CLOUD_GATEWAY_SERVER_WEBFLUX_HTTPCLIENT_RESPONSETIMEOUT=//p' | tr -d '\r')"
+[[ -z "$gw_timeout" || "$gw_timeout" == "10s" ]] ||
+  die "the gateway runs in IDE mode (response timeout $gw_timeout); run make up-apps first"
 
 # token <client> <user> <header-file>: writes "Authorization: Bearer <token>" (mode 600).
 token() {

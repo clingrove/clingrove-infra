@@ -14,7 +14,7 @@ Type `make` alone to print every shortcut with a one-line description.
 - [Settings](#settings)
 - [Which shortcuts run which](#which-shortcuts-run-which)
 
-The `Makefile` has 32 shortcuts. They fall into three groups:
+The `Makefile` has 34 shortcuts. They fall into three groups:
 
 - **Main**: the ones you type day to day.
 - **Helpers**: checks and steps that the main shortcuts run for you. You rarely type them.
@@ -29,8 +29,10 @@ The `Makefile` has 32 shortcuts. They fall into three groups:
 | `make up` | Daily | Checks secrets and the Keycloak repo, builds the RabbitMQ users file, starts postgres, rabbitmq, keycloak and mailpit, waits until they're healthy, then loads the login realm (`kc-apply`). |
 | `make up-obs` | When you want to see logs in Grafana | Same as `up`, plus Loki, Alloy and Grafana (Grafana on `127.0.0.1:3000`). |
 | `make up-apps` | To run the real app | Runs `up`, builds the gateway, echo-stub and tenant-admin from the sibling repos (Gradle, then Docker image), and starts them. The gateway answers on `127.0.0.1:8080`. Needs Java 21 and a GitHub token, see [Once per machine](../running/README.md#1-once-per-machine). |
+| `make up-ide IDE="tenant-admin"` | To debug a service in your IDE | IDE mode, see [Services in your IDE](../running/ide.md). Stops and removes the containers of the services in `IDE=` and of the web apps, then runs `up-apps` for the rest, with the gateway sending those services to `host.docker.internal` (ports from `config/ide-services.txt`), the web apps to `host.docker.internal:4200` and `:4201`, and a 10-minute response timeout so breakpoints don't end in 504. An unknown name stops it and lists the valid ones. `IDE=` can be empty: only the web apps leave Docker. Back to everything in Docker: `make up-apps`. |
+| `make ide-env s=tenant-admin` | Once per service, for your IDE's run configuration | Prints the service's environment for your IDE, one `KEY=value` per line: its ports from the service table, postgres, RabbitMQ and Keycloak on `127.0.0.1`, and `CLINGROVE_SECRETS_DIR`, the absolute path of this repo's `secrets/`. Paths only, never secret values. Adds the lines of `config/ide/<service>.env` if that file exists. |
 | `make test` | After `up` | Runs the four stack tests in a row: `test-db`, `test-keycloak`, `test-keycloak-config`, `test-mailpit`. |
-| `make test-e3` | After `up-apps` | End-to-end test (`scripts/test-e3.sh`): 15 checks of real logins through Keycloak and requests through the gateway. |
+| `make test-e3` | After `up-apps` | End-to-end test (`scripts/test-e3.sh`): 15 checks of real logins through Keycloak and requests through the gateway. In IDE mode it stops at once with "run make up-apps first": check 12 needs the gateway's 10s timeout. |
 | `make down` | End of the day | Stops and removes all containers, every profile included. Data in the volumes is kept. |
 | `make reset` | To start again from empty databases | Like `down`, but also **deletes all volumes** (database, RabbitMQ, Loki, Grafana data). Asks you to type `yes` first. `secrets/` is kept. |
 | `make ci` | Before you push | Runs the same checks as CI: `init`, `config`, `lint`, `gitleaks`. Needs `yamllint`; `gitleaks` is skipped if it isn't installed. |
@@ -80,8 +82,9 @@ Some shortcuts read a setting. To change it, add `NAME=value` after the command,
 | `CLINGROVE_GATEWAY_DIR` | `../clingrove-api-gateway` | Same, for the gateway repo |
 | `CLINGROVE_TENANT_ADMIN_DIR` | `../clingrove-tenant-admin` | Same, for the tenant-admin repo |
 | `TENANT_ADMIN_IMAGE` | empty: build from source | You want a published image instead of building one |
-| `APPS_SERVICES` | `gateway echo-stub tenant-admin` | You want to start fewer apps |
-| `s` | empty: all services | `make logs` should show one service only |
+| `APPS_SERVICES` | `gateway echo-stub tenant-admin web-clinic web-platform` | You want to start fewer apps |
+| `IDE` | empty | `make up-ide`: the services that run in your IDE, names from `config/ide-services.txt`, e.g. `IDE="tenant-admin"` |
+| `s` | empty: all services | `make logs` should show one service only. Required by `make ide-env` |
 | `RESET_CONFIRM` | empty: ask | `yes` skips the question in `make reset` (used in CI) |
 | `CLINGROVE_ENV` | `dev` | Read by `compose.yml`: which realm files to load |
 | `COMPOSE` | `docker compose` | You need a different Compose command, e.g. another compose file: `COMPOSE="docker compose -f my-compose.yml --project-directory ."` |
@@ -109,6 +112,7 @@ Other chains:
 | Shortcut | Runs first | Then |
 |---|---|---|
 | `up-obs` | `rabbit-definitions`, `check-keycloak-repo` | starts the core stack plus Loki, Alloy, Grafana, then `kc-apply` |
+| `up-ide` | checks `IDE=`, removes the containers that move to your IDE | `up-apps` for the rest, with the gateway's IDE-mode settings |
 | `kc-apply` | `check-secrets`, `check-keycloak-repo` | runs the one-shot `keycloak-config` |
 | `ci` | `init`, `config`, `lint`, `gitleaks` | nothing else |
 | `test` | `test-db`, `test-keycloak`, `test-keycloak-config`, `test-mailpit` | nothing else |
