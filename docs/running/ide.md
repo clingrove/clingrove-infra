@@ -386,25 +386,117 @@ comes back to `app.localhost:8080`.
 
 ## Your day in IDE mode
 
+0. **`make doctor` first.** Ports 5432 and 8180 must be free, or used by this stack.
+   If not, stop what holds them: a PostgreSQL installed on your computer (5432), the
+   `clingrove-keycloak-ci` container (8180, `docker stop clingrove-keycloak-ci`).
+   **Never move Docker's postgres port**: `make ide-env` always prints `127.0.0.1:5432`,
+   so your IDE service would silently talk to the other postgres.
 1. **Start Docker's part:** `make up-ide IDE="tenant-admin"`.
-2. **IntelliJ, once per service:** run `make ide-env s=tenant-admin` and paste the
-   result into the run configuration's **Environment variables**.
+2. **IntelliJ, once per service:** create the run configuration, see
+   [IntelliJ](#intellij-the-run-configuration) below.
 3. **IntelliJ:** run or debug tenant-admin with that run configuration.
 4. **VS Code:** open `clingrove-web`, and run `npm run start:clinic` (platform:
-   `npm run start:platform`).
-5. **Browser:** open `http://app.localhost:8080` and log in as a
+   `npm run start:platform`), see [VS Code](#vs-code-the-web-app).
+5. **Check the wiring:** `make test-ide`.
+6. **Browser:** open `http://app.localhost:8080` and log in as a
    [dev user](../identity/dev-users.md), as usual.
-6. **Edit code.** IntelliJ and VS Code reload it.
-7. **Switching services**, e.g. to patient: stop tenant-admin in IntelliJ, then
+7. **Edit code.** IntelliJ and VS Code reload it, within the
+   [HotSwap limits](#run-or-debug-and-what-reloads).
+8. **Switching services**, e.g. to patient: stop tenant-admin in IntelliJ, then
    `make up-ide IDE="patient"`. tenant-admin moves back into Docker, patient moves out.
-8. **Back to the full stack:** stop the apps in your IDEs, then `make up-apps`.
-9. **Done for the day:** stop the apps in your IDEs, then `make down`.
+9. **Back to the full stack:** see [Back to make up-apps](#back-to-make-up-apps).
+10. **Done for the day:** stop the apps in your IDEs, then `make down`.
 
 `make test-e3` needs the full stack: in IDE mode it stops at once with "run make
 up-apps first", because its check 12 expects the gateway's 10-second timeout.
 
-If a service in `IDE=` isn't running in your IDE, requests for it fail: the gateway
-answers with an error, because nothing listens on that port.
+If a service in `IDE=` isn't running in your IDE, requests for it get **503** from the
+gateway: nothing listens on that port. Start it, and the next request works.
+
+### Checking it: make test-ide
+
+`make test-ide` checks the wiring of a running IDE mode. It changes nothing.
+
+| Check | Passes when |
+|---|---|
+| IDE mode | The gateway sends the web apps to `host.docker.internal:4200` and `:4201`, timeout 10m |
+| Web apps | No `web-clinic` or `web-platform` container exists |
+| Each service in `config/ide-services.txt` | In `IDE=`: the gateway has `http://host.docker.internal:<its port>` and no container exists. Not in `IDE=`: its container runs |
+| `make ide-env` | Shows no secret value (only the secret's file name is reported if it does), prints the table's ports, and `CLINGROVE_SECRETS_DIR` exists |
+| Admin route | `app.localhost:8080/api/v1/admin/centers` answers 2xx, 401 or 403 when tenant-admin runs, 503 when it's in `IDE=` but not started |
+
+Outside IDE mode it stops at once: "the stack is not in IDE mode".
+
+### IntelliJ: the run configuration
+
+Once per service. The run configuration keeps the settings, so you paste them once.
+
+1. Open the service's repo, e.g. `clingrove-tenant-admin`, in IntelliJ.
+2. **Run → Edit Configurations… → + → Spring Boot** (or **Application**, with the
+   `main` class, e.g. `TenantAdminApplication`). Name it `tenant-admin (IDE mode)`.
+3. **JDK:** 21.
+4. In this repo, run `make ide-env s=tenant-admin` and copy the output.
+5. **Environment variables:** click the field's icon, then **Paste**. IntelliJ reads one
+   `KEY=value` per line.
+6. **Active profiles:** leave empty. The settings come from the environment.
+7. **OK.**
+
+The secrets folder is a path, not passwords. If you move the `clingrove-infra` folder,
+paste again.
+
+### Run or Debug, and what reloads
+
+| Button | Use it when | Breakpoints |
+|---|---|---|
+| **Run** | You only need the service up | Ignored |
+| **Debug** | You want to stop in the code | Stop the request. The gateway waits up to 10 minutes |
+
+In **Debug**, **Build → Build Project** (Ctrl+F9) reloads changed classes without a
+restart (HotSwap). It has limits:
+
+| Change | Reloads? |
+|---|---|
+| Code inside an existing method | Yes |
+| A new method, field or class, or a changed signature | No: restart the service |
+| A new or changed Spring bean, `@Configuration` or annotation | No: restart |
+| `application.yml` or a Flyway migration | No: restart |
+| Dependencies in `build.gradle` | No: reload Gradle, then restart |
+
+A restart takes seconds; Docker isn't touched.
+
+### VS Code: the web app
+
+1. Open the `clingrove-web` folder.
+2. First time, or after a `package.json` change: `npm ci` in the terminal.
+3. `npm run start:clinic` (port 4200); for the platform app, `npm run start:platform`
+   (port 4201), in a second terminal.
+4. Open `http://app.localhost:8080` (platform: `http://platform.localhost:8080`), not
+   `localhost:4200`: the gateway serves the page and the API on one address, as in
+   production.
+5. Saving a file reloads the page. Stop with Ctrl+C.
+
+To debug the web app, use the browser's developer tools (F12), or VS Code's
+**JavaScript Debug Terminal**.
+
+### Back to make up-apps
+
+1. Stop the services in IntelliJ, and the dev servers in VS Code (Ctrl+C).
+2. `make up-apps`. It builds and starts every app in Docker again, and recreates the
+   gateway with the container addresses and the 10-second timeout.
+3. `make test-e3` works again.
+
+Changes you made in IDE mode are in the image only after this `make up-apps`.
+
+### Windows, macOS, Linux
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| `host.docker.internal` | Docker Desktop knows it | Docker Desktop knows it | `extra_hosts` in `compose.yml` adds it |
+| Firewall | Windows asks once to let Java and Node through: allow private networks | Usually no question | If `ufw` is on, allow the Docker network to reach 8090 and up, 4200, 4201 |
+| `make` | In Git Bash, or PowerShell with `make` installed | Terminal | Terminal |
+| `CLINGROVE_SECRETS_DIR` | `C:/…` with forward slashes, works as is | `/Users/…` | `/home/…` |
+| A native postgres on 5432 | Services → `postgresql-x64-…` → Stop | `brew services stop postgresql` | `sudo systemctl stop postgresql` |
+| Dev server not reachable from Docker | — | — | Dev servers must listen on all addresses, not only `127.0.0.1`. The `clingrove-web` scripts already do (CLG-147) |
 
 ## Adding a new service, e.g. patient
 

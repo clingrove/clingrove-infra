@@ -14,7 +14,7 @@ Type `make` alone to print every shortcut with a one-line description.
 - [Settings](#settings)
 - [Which shortcuts run which](#which-shortcuts-run-which)
 
-The `Makefile` has 34 shortcuts. They fall into three groups:
+The `Makefile` has 35 shortcuts. They fall into three groups:
 
 - **Main**: the ones you type day to day.
 - **Helpers**: checks and steps that the main shortcuts run for you. You rarely type them.
@@ -70,6 +70,7 @@ You can type these too, but the main shortcuts already run them.
 | `test-keycloak-config` | After changing realm files | `tests/keycloak-config.sh`: runs `kc-apply` twice (both must succeed), then checks the `clingrove` realm, its signing keys and the token issuer address. |
 | `test-mailpit` | After changing email settings | `tests/mailpit.sh`: asks Keycloak to send a password-reset email to `doctor.a@dev.local` and waits for it in Mailpit. |
 | `test-apps` | After `up-apps` | `tests/apps-smoke.sh`: gets a token for `doctor.a@dev.local`, calls the gateway, and checks echo-stub answers through it (and isn't reachable directly). |
+| `test-ide` | After `up-ide` | `tests/ide-smoke.sh`: checks IDE mode is wired as [Services in your IDE](../running/ide.md#checking-it-make-test-ide) says: the gateway's addresses come from `config/ide-services.txt`, no container for the IDE services or the web apps, `make ide-env` shows no secret value (it reports only the file name) and its paths exist, and the admin route answers (2xx, 401 or 403 when tenant-admin runs, 503 when it isn't started). Outside IDE mode it stops with "the stack is not in IDE mode". |
 
 ## Settings
 
