@@ -38,7 +38,7 @@ IDE_DOCKER := $(filter-out web-clinic web-platform $(IDE),$(APPS_SERVICES))
 
 .PHONY: help init check-secrets config lint gitleaks ci doctor rabbit-definitions \
 	check-keycloak-repo check-gateway-repo check-tenant-admin-repo check-web-repo up up-obs up-apps down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \
-	up-ide ide-env test-db test-keycloak test-keycloak-config test-mailpit test-apps test-e3 test
+	up-ide ide-env test-db test-keycloak test-keycloak-config test-mailpit test-apps test-ide test-e3 test
 
 help: ## List targets (default)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -243,6 +243,9 @@ test-mailpit: ## Send a password-reset email for doctor.a@dev.local and wait for
 
 test-apps: ## Gateway -> echo-stub smoke test with a doctor.a token (tests/apps-smoke.sh; needs make up-apps)
 	@bash tests/apps-smoke.sh
+
+test-ide: ## IDE mode check: gateway wiring, no IDE/web containers, ide-env shows no secret, admin route (tests/ide-smoke.sh; needs make up-ide)
+	@bash tests/ide-smoke.sh
 
 test-e3: ## E3 end-to-end test: 15 gateway/Keycloak checks (scripts/test-e3.sh; needs make up-apps)
 	@bash scripts/test-e3.sh

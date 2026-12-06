@@ -12,6 +12,7 @@ prints a fix for each. It changes nothing.
 - [While `make up` runs](#while-make-up-runs)
 - [While `make up-apps` builds](#while-make-up-apps-builds)
 - [Once it's running](#once-its-running)
+- [In IDE mode](#in-ide-mode)
 - [Terminal problems on Windows](#terminal-problems-on-windows)
 - [Starting from zero](#starting-from-zero)
 
@@ -53,6 +54,25 @@ prints a fix for each. It changes nothing.
 | Realm changes in `clingrove-keycloak` don't show up | The realm is loaded only by `kc-apply` | `make kc-apply` |
 | Grafana shows no logs | The observability profile isn't running, or Loki isn't ready yet | `make up-obs`, then `make loki-ready` |
 | Something odd after a `git pull` | Something changed that `make` hasn't applied yet | See [After a `git pull`](../running/after.md#after-a-git-pull) |
+
+## In IDE mode
+
+For `make up-ide`, see [Services in your IDE](../running/ide.md). `make test-ide` checks
+the wiring and names what is wrong.
+
+| You see | Cause | Fix |
+|---|---|---|
+| `make up-ide` fails with `port is already allocated` on 5432 | A PostgreSQL installed on your computer holds 5432 | Stop it (Windows: Services, `postgresql-x64-…`), then `make up-ide` again. Don't move Docker's postgres port: `make ide-env` always prints `127.0.0.1:5432` |
+| `make up-ide` fails with `port is already allocated` on 8180 | Another Keycloak holds 8180, often the `clingrove-keycloak-ci` container | `docker stop clingrove-keycloak-ci`, then `make up-ide` again |
+| The service in IntelliJ connects, but its tables or logins are wrong | It reached another postgres on 5432, not Docker's | Stop the other postgres. `make doctor` shows who holds 5432 |
+| `unknown service in IDE=: <name>` | The name isn't in `config/ide-services.txt` | Use a name from the list it prints. A new service needs a line there, see [Adding a new service](../running/ide.md#adding-a-new-service-eg-patient) |
+| `503` from `/api/v1/admin/…` | tenant-admin is in `IDE=` but not running in your IDE | Start it in IntelliJ, on the port `make ide-env` prints |
+| `504` after a breakpoint | The gateway still has the 10-second timeout: it was started by `make up-apps` | `make up-ide IDE="…"` again: it sets 10 minutes |
+| The page at `app.localhost:8080` answers `503` | The web dev server isn't running | In `clingrove-web`: `npm run start:clinic` (platform: `npm run start:platform`) |
+| The service in IntelliJ can't read a secret | `CLINGROVE_SECRETS_DIR` is missing from its run configuration, or a file is missing | Paste `make ide-env s=<service>` again; `make init` for a missing file |
+| Windows asks to let Java or Node through the firewall | Docker reaches your IDE through `host.docker.internal` | Allow it for private networks |
+| `make test-ide`: `the stack is not in IDE mode` | The stack was started by `make up-apps` | `make up-ide IDE="…"` first |
+| `make test-e3`: `the gateway runs in IDE mode` | `make test-e3` needs the full stack | `make up-apps` first |
 
 ## Terminal problems on Windows
 
