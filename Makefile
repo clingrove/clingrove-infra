@@ -15,13 +15,24 @@ CLINGROVE_TENANT_ADMIN_DIR ?= ../clingrove-tenant-admin
 export CLINGROVE_TENANT_ADMIN_DIR
 TENANT_ADMIN_IMAGE ?=
 export TENANT_ADMIN_IMAGE
+# Sibling repo of the web apps (CLG-146). Each app is built from it unless its image var
+# names a published image.
+CLINGROVE_WEB_DIR ?= ../clingrove-web
+export CLINGROVE_WEB_DIR
+WEB_CLINIC_IMAGE ?=
+export WEB_CLINIC_IMAGE
+WEB_PLATFORM_IMAGE ?=
+export WEB_PLATFORM_IMAGE
 # Long-running services of profile 'apps'. Override to start fewer, e.g. CI e3-e2e:
-# make up-apps APPS_SERVICES="gateway echo-stub" (no tenant-admin repo or image needed).
-APPS_SERVICES ?= gateway echo-stub tenant-admin
+# make up-apps APPS_SERVICES="gateway echo-stub" (no tenant-admin or web repo/image needed).
+APPS_SERVICES ?= gateway echo-stub tenant-admin web-clinic web-platform
 WITH_TENANT_ADMIN := $(filter tenant-admin,$(APPS_SERVICES))
+# Web apps that are built from CLINGROVE_WEB_DIR / pulled from their *_IMAGE.
+WEB_BUILD := $(if $(WEB_CLINIC_IMAGE),,$(filter web-clinic,$(APPS_SERVICES))) $(if $(WEB_PLATFORM_IMAGE),,$(filter web-platform,$(APPS_SERVICES)))
+WEB_PULL  := $(if $(WEB_CLINIC_IMAGE),$(filter web-clinic,$(APPS_SERVICES))) $(if $(WEB_PLATFORM_IMAGE),$(filter web-platform,$(APPS_SERVICES)))
 
 .PHONY: help init check-secrets config lint gitleaks ci doctor rabbit-definitions \
-	check-keycloak-repo check-gateway-repo check-tenant-admin-repo up up-obs up-apps down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \n	test-db test-keycloak test-keycloak-config test-mailpit test-apps test-e3 test
+	check-keycloak-repo check-gateway-repo check-tenant-admin-repo check-web-repo up up-obs up-apps down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \n	test-db test-keycloak test-keycloak-config test-mailpit test-apps test-e3 test
 
 help: ## List targets (default)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -82,10 +93,15 @@ check-gateway-repo: ## Fail unless the sibling repo clingrove-api-gateway is pre
 check-tenant-admin-repo: ## Fail unless the sibling repo clingrove-tenant-admin is present (skipped with TENANT_ADMIN_IMAGE or without tenant-admin in APPS_SERVICES)
 	@if [ -n "$(WITH_TENANT_ADMIN)" ] && [ -z "$(TENANT_ADMIN_IMAGE)" ] && [ ! -f "$(CLINGROVE_TENANT_ADMIN_DIR)/gradlew" ]; then 		echo "clingrove-tenant-admin not found: $(CLINGROVE_TENANT_ADMIN_DIR) has no gradlew" >&2; 		echo "clone it next to this repo, set CLINGROVE_TENANT_ADMIN_DIR=<path>," >&2; 		echo "or set TENANT_ADMIN_IMAGE=<image> to run a published image" >&2; 		exit 1; 	fi
 
+check-web-repo: ## Fail unless the sibling repo clingrove-web is present (skipped when no web app is built)
+	@if [ -n "$(strip $(WEB_BUILD))" ] && [ ! -f "$(CLINGROVE_WEB_DIR)/Dockerfile" ]; then 		echo "clingrove-web not found: $(CLINGROVE_WEB_DIR) has no Dockerfile" >&2; 		echo "clone it next to this repo, set CLINGROVE_WEB_DIR=<path>," >&2; 		echo "or set WEB_CLINIC_IMAGE / WEB_PLATFORM_IMAGE to run published images" >&2; 		exit 1; 	fi
+
 # The Dockerfiles copy prebuilt jars, so build them first (needs gpr.user/gpr.key, see the
 # gateway README). Runs `make up` first: the apps wait for healthy postgres/rabbitmq/keycloak.
 # tenant-admin: built from CLINGROVE_TENANT_ADMIN_DIR, or pulled when TENANT_ADMIN_IMAGE is set.
-up-apps: check-gateway-repo check-tenant-admin-repo up ## Build/pull the apps (gateway, echo-stub, tenant-admin) and start profile 'apps' (gateway on 127.0.0.1:8080)
+# web-clinic / web-platform: built from CLINGROVE_WEB_DIR (npm build inside Docker), or pulled
+# when WEB_CLINIC_IMAGE / WEB_PLATFORM_IMAGE is set.
+up-apps: check-gateway-repo check-tenant-admin-repo check-web-repo up ## Build/pull the apps (gateway, echo-stub, tenant-admin, web-clinic, web-platform) and start profile 'apps' (gateway on 127.0.0.1:8080)
 	cd "$(CLINGROVE_GATEWAY_DIR)" && ./gradlew -q bootJar :dev:echo-stub:bootJar
 	$(COMPOSE_APPS) build gateway echo-stub
 ifneq ($(WITH_TENANT_ADMIN),)
@@ -96,9 +112,15 @@ else
 	$(COMPOSE_APPS) pull tenant-admin
 endif
 endif
+ifneq ($(strip $(WEB_BUILD)),)
+	$(COMPOSE_APPS) build $(strip $(WEB_BUILD))
+endif
+ifneq ($(strip $(WEB_PULL)),)
+	$(COMPOSE_APPS) pull $(strip $(WEB_PULL))
+endif
 	$(COMPOSE_APPS) up -d --no-build --wait $(APPS_SERVICES)
 
-down-apps: ## Stop profile 'apps' only (gateway, echo-stub, tenant-admin); the rest of the stack keeps running
+down-apps: ## Stop profile 'apps' only (gateway, echo-stub, tenant-admin, web apps); the rest of the stack keeps running
 	$(COMPOSE_APPS) stop $(APPS_SERVICES)
 	$(COMPOSE_APPS) rm -f $(APPS_SERVICES)
 
