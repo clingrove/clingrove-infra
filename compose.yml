@@ -434,6 +434,11 @@ services:
       # Upstream response timeout: 10s as in production; make up-ide sets 10m so a request
       # held at a breakpoint doesn't end in 504. Nothing else changes in IDE mode.
       SPRING_CLOUD_GATEWAY_SERVER_WEBFLUX_HTTPCLIENT_RESPONSETIMEOUT: ${GATEWAY_RESPONSE_TIMEOUT:-10s}
+      # Rate limit before login, per IP: the gateway's application.yml values (20 at once,
+      # 10/s). make up-ide raises them: a web dev-server page load fetches hundreds of
+      # unbundled files and would get 429. The per-user limit is never changed.
+      CLINGROVE_RATELIMIT_ANONYMOUS_CAPACITY: ${GATEWAY_RATE_LIMIT_ANON_CAPACITY:-20}
+      CLINGROVE_RATELIMIT_ANONYMOUS_REFILLPERSECOND: ${GATEWAY_RATE_LIMIT_ANON_REFILL:-10}
       TZ: UTC
     # host.docker.internal = this computer, where IDE-mode services and web dev servers run.
     extra_hosts:

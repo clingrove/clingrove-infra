@@ -8,6 +8,7 @@ in the [clingrove-infra docs](../overview.md).
 **Contents**
 
 - [Why](#why)
+- [Quick start: step by step](#quick-start-step-by-step)
 - [Today: everything in Docker](#today-everything-in-docker)
 - [IDE mode: you choose what moves out](#ide-mode-you-choose-what-moves-out)
 - [The one problem: finding each other](#the-one-problem-finding-each-other)
@@ -31,6 +32,150 @@ run in your IDE instead: breakpoints work, and a change reloads in seconds.
 
 Today you work on tenant-admin; later on patient, or both. So you **choose, each time
 you start**, which services run in your IDE.
+
+## Quick start: step by step
+
+The short path, from nothing running to a breakpoint. Each step links to its details
+further down. Run the `make` commands in the `clingrove-infra` folder, **in Git Bash on
+Windows**, see [Which terminal on Windows](#which-terminal-on-windows).
+
+1. **Check the tools and ports:** `make doctor`. It must end with
+   `doctor: all checks passed`; for each `FAIL`, see
+   [Checking the ports](#checking-the-ports).
+2. **Start Docker's part:** `make up-ide IDE="tenant-admin"`. Everything else starts in
+   Docker; tenant-admin and the web apps are left for your IDEs.
+3. **IntelliJ, first time only:** create the run configuration `tenant-admin (IDE mode)`,
+   with the output of `make ide-env s=tenant-admin` pasted as its environment variables.
+   See [IntelliJ: the run configuration](#intellij-the-run-configuration).
+4. **IntelliJ:** **Debug** `tenant-admin (IDE mode)`. It listens on port 8090.
+5. **VS Code:** in `clingrove-web`, `npm ci` the first time, then
+   `npm run start:clinic` (port 4200). For the platform app, `npm run start:platform`
+   (port 4201) in a second terminal. See [VS Code: the web app](#vs-code-the-web-app).
+6. **Check the wiring:** `make test-ide`.
+7. **Browser:** `http://app.localhost:8080` (platform: `http://platform.localhost:8080`),
+   never `localhost:4200`. Log in as a [dev user](../identity/dev-users.md).
+8. **Edit code:** Ctrl+F9 in IntelliJ reloads code inside existing methods; anything
+   bigger needs a restart. See
+   [Run or Debug, and what reloads](#run-or-debug-and-what-reloads).
+9. **Done:** stop the apps in your IDEs, then `make down`. Or put everything back in
+   Docker with `make up-apps`, see [Back to make up-apps](#back-to-make-up-apps).
+
+### Which terminal on Windows
+
+Use **Git Bash** for every `make` command. Each target runs `bash scripts/…`, and the
+`bash` it finds depends on the terminal:
+
+| Terminal | `bash` it finds | Result |
+|---|---|---|
+| Git Bash | Git's own bash | Works |
+| PowerShell or cmd | `C:\Windows\System32\bash.exe`, the **WSL** launcher, first on Windows' PATH | Fails, e.g. `wsl: Failed to mount C:\` and `wsl: Failed to translate 'C:\clingrove\clingrove-infra'` |
+
+In Git Bash:
+
+```bash
+cd /c/clingrove/clingrove-infra
+make doctor
+```
+
+If Git Bash says `make: command not found`, `make` is installed but its folder isn't on
+Git Bash's PATH. Find it with `where make` in PowerShell, and add it, e.g. for
+`winget install ezwinports.make`:
+
+```bash
+export PATH="/c/Users/$USERNAME/AppData/Local/Microsoft/WinGet/Packages/ezwinports.make_Microsoft.Winget.Source_8wekyb3d8bbwe/bin:$PATH"
+```
+
+Put that line in `~/.bashrc` to keep it.
+
+**If you must stay in PowerShell**, put Git's bash before WSL's, for this window only:
+
+```powershell
+$env:Path = "C:\Program Files\Git\usr\bin;" + $env:Path
+make doctor
+```
+
+### Checking the ports
+
+`make doctor` changes nothing. It checks two things and prints a `fix:` line under
+each `FAIL`:
+
+- **Tools:** docker (and that Docker Desktop is running), docker compose v2, make,
+  openssl, jq, curl.
+- **Ports on `127.0.0.1`:** 5432 (postgres), 5672 and 15672 (rabbitmq), 8180
+  (keycloak), 3000 (grafana). Each must be **free**, or **used by this stack**: a
+  container of the `clingrove` compose project already holds it.
+
+A good run:
+
+```
+ports (127.0.0.1):
+  ok    5432 used by this stack (postgres)
+  ok    5672 free
+  ok    15672 free
+  ok    8180 used by this stack (keycloak)
+  ok    3000 free
+doctor: all checks passed
+```
+
+`free` and `used by this stack` are both fine: `make up-ide` starts or reuses them. A
+`FAIL` looks like this:
+
+```
+  FAIL  5432 is used by another process
+        fix: stop it (find it with: lsof -i :5432  or on Windows: netstat -ano | findstr :5432)
+```
+
+**Find who holds the port.** In PowerShell or cmd:
+
+```powershell
+netstat -ano | findstr :5432          # last column: the process id (PID)
+tasklist /fi "PID eq 1234"            # the program behind that PID
+docker ps --filter "publish=5432"     # or a container outside this stack
+```
+
+**Stop it**, by what you found:
+
+| Holder | Usual port | Stop it with |
+|---|---|---|
+| A PostgreSQL installed on your computer (`postgres.exe`) | 5432 | Services (`services.msc`) → `postgresql-x64-…` → **Stop**. Set **Startup type: Manual** so it doesn't come back after a restart |
+| The `clingrove-keycloak-ci` container | 8180 | `docker stop clingrove-keycloak-ci` |
+| Another container, e.g. from another project | any | `docker stop <name>` |
+| A `com.docker.backend.exe` that holds the port, but no container shows it | any | Restart Docker Desktop |
+| Another program | any | Close it, or `taskkill /PID 1234` |
+
+Then run `make doctor` again, until `doctor: all checks passed`.
+
+**Never move a port instead**, e.g. postgres to 5433. `make ide-env` always prints
+`127.0.0.1:5432` for the database, so your IDE service would silently talk to the other
+postgres.
+
+### More than one service in your IDE
+
+`IDE=` takes a list. Once patient (or any later service) is onboarded, start both:
+
+```
+make up-ide IDE="tenant-admin patient"
+```
+
+Then, for **each** service in the list:
+
+- **One run configuration**, made once, with that service's own environment:
+  `make ide-env s=patient`. Don't reuse tenant-admin's: the port, database and secrets
+  differ.
+- **Start it in IntelliJ.** Each one has its own port from the
+  [service table](#the-service-table), e.g. tenant-admin 8090, patient 8092. IntelliJ
+  runs them side by side; use the **Services** tool window to see them all.
+
+The services not in `IDE=` keep running in Docker. To change the list, stop the IDE
+services that leave it, and run `make up-ide` again with the new list.
+
+**Onboarded means** the service has its line in `config/ide-services.txt`. Today only
+tenant-admin has one; `make up-ide IDE="patient"` stops with "unknown service" and the
+list of valid names, before anything changes. To onboard a new service, follow
+[Adding a new service, e.g. patient](#adding-a-new-service-eg-patient).
+
+A service in `IDE=` that you haven't started in IntelliJ answers **503** through the
+gateway. Start it, and the next request works.
 
 ## Today: everything in Docker
 
@@ -226,8 +371,16 @@ knows the name.
 
 **The waiting time.** The gateway waits 10 seconds for a service, then answers 504. A
 request held at a breakpoint would fail after 10 seconds, so `make up-ide` also gives
-`GATEWAY_RESPONSE_TIMEOUT=10m`. Only this waiting time changes: CSP, rate limit, token
-and role checks stay as in production. `make up-apps` gives none: back to 10 seconds.
+`GATEWAY_RESPONSE_TIMEOUT=10m`. `make up-apps` gives none: back to 10 seconds.
+
+**The rate limit before login.** Before login the gateway allows 20 requests at once,
+then 10 per second, per IP. The production web build is a few files, but a dev-server
+page load fetches hundreds of unbundled files (`/@fs/…/vite/deps/chunk-*.js`) and got
+429 Too Many Requests. So `make up-ide` also gives `GATEWAY_RATE_LIMIT_ANON_CAPACITY=2000`
+and `GATEWAY_RATE_LIMIT_ANON_REFILL=1000`. `make up-apps` gives none: back to 20 and 10.
+
+Only these two change. CSP, the per-user rate limit after login, token and role checks
+stay as in production.
 
 ## Fix 2: each IDE service's addresses
 
@@ -304,7 +457,7 @@ sequenceDiagram
   M->>D: start the core: postgres, rabbitmq, keycloak, mailpit (as make up)
   M->>M: Docker list = all services minus IDE= minus the web apps
   M->>D: build and start the Docker list
-  M->>D: gateway: TENANT_ADMIN_URI, WEB_CLINIC_URI, WEB_PLATFORM_URI → host.docker.internal, timeout 10m
+  M->>D: gateway: TENANT_ADMIN_URI, WEB_CLINIC_URI, WEB_PLATFORM_URI → host.docker.internal, timeout 10m, higher rate limit before login
   M-->>You: "Now start tenant-admin in your IDE (port 8090), and the web app"
 ```
 
@@ -320,7 +473,8 @@ sequenceDiagram
    builds and starts the Docker list: every app **minus** the ones in `IDE=` **minus**
    the web apps.
 6. **The gateway gets** the addresses of the IDE services and the web apps pointing at
-   `host.docker.internal`, and a 10-minute response timeout.
+   `host.docker.internal`, a 10-minute response timeout, and a higher rate limit before
+   login (2000 at once, 1000 per second, per IP) for the dev servers' many files.
 7. **It tells you** what to start in your IDEs, and on which ports.
 
 `make up-apps` afterwards puts everything back in Docker: it starts every app again and
@@ -493,7 +647,7 @@ Changes you made in IDE mode are in the image only after this `make up-apps`.
 |---|---|---|---|
 | `host.docker.internal` | Docker Desktop knows it | Docker Desktop knows it | `extra_hosts` in `compose.yml` adds it |
 | Firewall | Windows asks once to let Java and Node through: allow private networks | Usually no question | If `ufw` is on, allow the Docker network to reach 8090 and up, 4200, 4201 |
-| `make` | In Git Bash, or PowerShell with `make` installed | Terminal | Terminal |
+| `make` | In **Git Bash**. PowerShell and cmd find WSL's `bash` first and fail, see [Which terminal on Windows](#which-terminal-on-windows) | Terminal | Terminal |
 | `CLINGROVE_SECRETS_DIR` | `C:/…` with forward slashes, works as is | `/Users/…` | `/home/…` |
 | A native postgres on 5432 | Services → `postgresql-x64-…` → Stop | `brew services stop postgresql` | `sudo systemctl stop postgresql` |
 | Dev server not reachable from Docker | — | — | Dev servers must listen on all addresses, not only `127.0.0.1`. The `clingrove-web` scripts already do (CLG-147) |
@@ -522,7 +676,8 @@ It could run in an IDE too, or be skipped, but keeping it in Docker means:
   `app.localhost:8080`, so login keeps working without touching the realm.
 - **The web app keeps calling `/api` on its own address**, as it does in every
   environment, with no special dev setting.
-- **The security checks stay on**: token, roles, the organisation header, rate limits.
+- **The security checks stay on**: token, roles, the organisation header, the per-user
+  rate limit. Only the rate limit before login is raised, for the dev servers' files.
   What you test in IDE mode behaves like the real stack.
 
 ## Later: services calling each other
@@ -543,9 +698,9 @@ table.
 | The web dev server may refuse the gateway's requests ("host not allowed") | **Done in CLG-147:** the dev servers allow `host.docker.internal` (`allowedHosts` in `angular.json`) |
 | Live reload goes through the gateway | The page opens its live-reload WebSocket at `ws://app.localhost:8080`, through the gateway; it should pass, to be tested in CLG-147. If the gateway doesn't pass it, the page falls back to `ws://localhost:4200`, which the CSP blocks: live reload stops, the app keeps working, refresh with F5 until a gateway task fixes it |
 | The gateway's CSP applies to the dev server's pages | **Decided: it stays exactly as in production.** No `localhost:4200`/`4201`, no `'unsafe-eval'`, no dev-only CSP setting, so your laptop shows the same CSP problems the real stack would. A CSP error found in IDE mode is fixed in the app or the gateway, never by loosening the CSP for dev |
-| The gateway's 10-second timeout vs breakpoints | **Done: `make up-ide` raises it to 10 minutes** (CLG-148), see [Fix 1](#fix-1-the-gateways-address-book). Checked by hand: a request held 2 minutes still gets its answer. `make up-apps` keeps 10s. Only this waiting time changes: security checks stay as in production |
+| The gateway's 10-second timeout vs breakpoints | **Done: `make up-ide` raises it to 10 minutes** (CLG-148), see [Fix 1](#fix-1-the-gateways-address-book). Checked by hand: a request held 2 minutes still gets its answer. `make up-apps` keeps 10s. Security checks stay as in production |
 | Another postgres on port 5432 | **Decided: documented, no code change.** A service in your IDE reaches postgres at `127.0.0.1:5432`. If a postgres installed on your computer holds 5432, `make up-ide` fails ("port already allocated"); if Docker's postgres is moved to another port, the IDE service silently connects to the wrong postgres. Run `make doctor` first and stop the other postgres; never move Docker's postgres port in IDE mode (CLG-149) |
-| The gateway's rate limit on page loads | It applies to every route, web files included: 20 requests at once, then 10 per second, per IP, before login. A dev-server page load sends more files than the production build and may get 429. To be measured in CLG-147; if it trips, a separate gateway task adds a higher limit for dev |
+| The gateway's rate limit on page loads | **Done: `make up-ide` raises the limit before login to 2000 at once, 1000 per second, per IP.** A dev-server page load fetches hundreds of unbundled files and got 429 at 20 and 10/s. Set from `compose.yml` (`CLINGROVE_RATELIMIT_ANONYMOUS_*`), no gateway code change. `make up-apps` keeps 20 and 10; the per-user limit is never changed, so `make test-e3` check 10 is unaffected. Checked: 300 parallel requests through the gateway, all 200 |
 | The gateway waits for echo-stub before starting | echo-stub stays in Docker in IDE mode: it's small, and `make test-e3` keeps working |
 | Windows Firewall | May ask once to let Docker reach Java and Node on your computer |
 | tenant-admin's secret files | **Done in CLG-150:** tenant-admin reads every secret from `CLINGROVE_SECRETS_DIR`, so it needs no `config/ide/tenant-admin.env` |

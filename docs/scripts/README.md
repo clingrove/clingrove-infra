@@ -43,8 +43,10 @@ scripts/render-rabbitmq-…sh          config/keycloak/entrypoint.sh         (ke
 scripts/test-e3.sh, tests/*.sh       config/keycloak-config/entrypoint.sh  (keycloak-config)
 ```
 
-Scripts on your machine run in **bash**, which `make` starts for you. On Windows that's
-Git Bash's bash, so they work from cmd and PowerShell too.
+Scripts on your machine run in **bash**, which `make` starts for you. On Windows, run
+`make` in **Git Bash**: from cmd or PowerShell, `bash` is usually
+`C:\Windows\System32\bash.exe`, the WSL launcher, and the scripts fail (see
+[Which terminal on Windows](../running/ide.md#which-terminal-on-windows)).
 
 Scripts inside a container are **mounted read-only** from this repo, so editing one here
 takes effect at the container's next start.

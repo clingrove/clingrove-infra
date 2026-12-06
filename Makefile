@@ -145,7 +145,8 @@ up-ide: ## IDE mode: IDE="tenant-admin ..." and the web apps run in your IDE, th
 	echo "IDE mode: removing the containers that now run in your IDE: $(strip $(IDE) web-clinic web-platform)"; \
 	$(COMPOSE_APPS) rm -sf $(IDE) web-clinic web-platform || exit $$?; \
 	env $$envs WEB_CLINIC_URI=http://host.docker.internal:4200 WEB_PLATFORM_URI=http://host.docker.internal:4201 \
-		GATEWAY_RESPONSE_TIMEOUT=10m $(MAKE) --no-print-directory up-apps APPS_SERVICES="$(IDE_DOCKER)" || exit $$?; \
+		GATEWAY_RESPONSE_TIMEOUT=10m GATEWAY_RATE_LIMIT_ANON_CAPACITY=2000 GATEWAY_RATE_LIMIT_ANON_REFILL=1000 \
+		$(MAKE) --no-print-directory up-apps APPS_SERVICES="$(IDE_DOCKER)" || exit $$?; \
 	echo; \
 	echo "IDE mode is up. The gateway (http://app.localhost:8080) now expects in your IDEs:"; \
 	for s in $(IDE); do \
