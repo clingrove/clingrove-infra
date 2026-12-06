@@ -111,6 +111,8 @@ Every published port is bound to `127.0.0.1`; nothing listens on other interface
 | `alloy`    | `grafana/alloy:v1.22.0`            | `127.0.0.1:12345` (debug UI)                                | `observability` |
 | `grafana`  | `grafana/grafana:13.3.2`           | `127.0.0.1:3000`                                            | `observability` |
 | `tenant-admin` | built from `../clingrove-tenant-admin` (or `$TENANT_ADMIN_IMAGE`) | none (gateway -> `http://tenant-admin:8080`; actuator 8081 not published) | `apps` |
+| `web-clinic` | built from `../clingrove-web`, `APP=clinic` (or `$WEB_CLINIC_IMAGE`) | none (gateway -> `http://web-clinic:8080`) | `apps` |
+| `web-platform` | built from `../clingrove-web`, `APP=platform` (or `$WEB_PLATFORM_IMAGE`) | none (gateway -> `http://web-platform:8080`) | `apps` |
 
 ## Dev addresses
 
@@ -121,8 +123,8 @@ needed (for CLI tools that do not, use `127.0.0.1:8080`).
 
 | What | Address | Notes |
 |------|---------|-------|
-| Clinic web app | <http://app.localhost:8080> | `CLINGROVE_WEB_BASE_URL`: redirect URIs of `clingrove-web` |
-| Platform web app | <http://platform.localhost:8080> | `CLINGROVE_PLATFORM_BASE_URL`: redirect URIs of `clingrove-tenant-admin` |
+| Clinic web app | <http://app.localhost:8080> | service `web-clinic`, profile `apps`; `CLINGROVE_WEB_BASE_URL`: redirect URIs of `clingrove-web` |
+| Platform web app | <http://platform.localhost:8080> | service `web-platform`, profile `apps`; `CLINGROVE_PLATFORM_BASE_URL`: redirect URIs of `clingrove-tenant-admin` |
 | API (gateway) | `http://127.0.0.1:8080/api/...` | profile `apps` (`make up-apps`) |
 | Keycloak | <http://127.0.0.1:8180> | own public address (A2), not behind the gateway; issuer `http://127.0.0.1:8180/realms/clingrove` |
 | Mailpit | <http://127.0.0.1:8025> | dev only; SMTP `mailpit:1025` on `internal` only |
@@ -151,6 +153,48 @@ container). tenant-admin is reached only through the gateway:
   them `service=tenant-admin` like every other container.
 - The gateway's platform-host IP allow-list is `127.0.0.1/32,::1/128,172.16.0.0/12` in dev:
   Docker Desktop hands host requests over from the bridge gateway (172.x.0.1).
+
+### Web apps in the apps profile (CLG-146)
+
+`make up-apps` also builds and starts `web-clinic` and `web-platform`: one nginx image per
+app from the sibling repo `clingrove-web` (`CLINGROVE_WEB_DIR`, default `../clingrove-web`;
+build arg `APP=clinic|platform`, the Angular build runs inside Docker, no Node needed on the
+host). They listen on 8080 on `internal` only; the gateway serves them on `app.localhost` and
+`platform.localhost`. Healthcheck: `wget` on `http://127.0.0.1:8080/` inside the container.
+
+- Published images instead: `make up-apps WEB_CLINIC_IMAGE=ghcr.io/clingrove/clingrove-web-clinic:<tag> WEB_PLATFORM_IMAGE=ghcr.io/clingrove/clingrove-web-platform:<tag>`
+  (pulled, nothing built).
+- Without the web apps: `make up-apps APPS_SERVICES="gateway echo-stub tenant-admin"`.
+- Logs: `make logs s=web-clinic`; Alloy labels them `service=web-clinic` / `service=web-platform`.
+
+### Windows without make
+
+From PowerShell or cmd in this folder, with the sibling repos cloned next to it. Secrets must
+exist first (`make init` once from Git Bash, or create the files listed in
+`secrets.manifest`). The gateway and tenant-admin images copy prebuilt jars, so build them
+first:
+
+```powershell
+cd ..\clingrove-api-gateway; .\gradlew.bat bootJar :dev:echo-stub:bootJar; cd ..\clingrove-infra
+cd ..\clingrove-tenant-admin; .\gradlew.bat bootJar; cd ..\clingrove-infra
+
+# Stack (postgres, rabbitmq, keycloak, mailpit) and the realm
+docker compose up -d --wait postgres rabbitmq keycloak mailpit
+docker compose run --rm keycloak-config
+
+# Apps: gateway, echo-stub, tenant-admin, web-clinic, web-platform
+docker compose --profile apps up -d --build --wait
+
+# Status, logs, stop
+docker compose --profile apps ps
+docker compose --profile apps logs -f web-clinic
+docker compose --profile apps down
+```
+
+Published web images instead of a build: `$env:WEB_CLINIC_IMAGE="ghcr.io/clingrove/clingrove-web-clinic:<tag>"`
+(and `WEB_PLATFORM_IMAGE`) before `docker compose --profile apps pull web-clinic web-platform`.
+`make up` also renders `generated/rabbitmq-definitions.json`; run it once from Git Bash (or
+`make rabbit-definitions`) before the first plain `docker compose up`.
 
 ### Adding a service to the apps profile
 
