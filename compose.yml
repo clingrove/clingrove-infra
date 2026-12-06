@@ -426,7 +426,18 @@ services:
       # subnet picked by Docker), so the default 127.0.0.1/32 would answer 404 to the host.
       # Staging/production set real admin CIDRs.
       PLATFORM_ALLOWED_CIDRS: 127.0.0.1/32,::1/128,172.16.0.0/12
+      # Upstream addresses (CLG-148). make up-apps sets none: the containers. make up-ide
+      # points the services in IDE= and the web apps at host.docker.internal (your IDEs).
+      TENANT_ADMIN_URI: ${TENANT_ADMIN_URI:-http://tenant-admin:8080}
+      WEB_CLINIC_URI: ${WEB_CLINIC_URI:-http://web-clinic:8080}
+      WEB_PLATFORM_URI: ${WEB_PLATFORM_URI:-http://web-platform:8080}
+      # Upstream response timeout: 10s as in production; make up-ide sets 10m so a request
+      # held at a breakpoint doesn't end in 504. Nothing else changes in IDE mode.
+      SPRING_CLOUD_GATEWAY_SERVER_WEBFLUX_HTTPCLIENT_RESPONSETIMEOUT: ${GATEWAY_RESPONSE_TIMEOUT:-10s}
       TZ: UTC
+    # host.docker.internal = this computer, where IDE-mode services and web dev servers run.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     # Single entry point for app and API (same origin, no CORS). Keycloak is not routed here.
     ports:
       - "127.0.0.1:8080:8080"

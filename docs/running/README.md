@@ -10,7 +10,7 @@ request served. You do it with [make](../make/README.md). Part of the
 |---|---|
 | [From clone to running](README.md) (this page) | Install, clone, `make up-apps` step by step, one request, stop and start |
 | [After it's running](after.md) | Check it works, and what to run after a `git pull` |
-| [Services in your IDE](ide.md) | **Planned.** Choose which services run in IntelliJ, with the web app in VS Code and the rest in Docker |
+| [Services in your IDE](ide.md) | `make up-ide`: choose which services run in IntelliJ, with the web app in VS Code and the rest in Docker |
 
 ## On this page
 

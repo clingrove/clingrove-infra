@@ -30,9 +30,15 @@ WITH_TENANT_ADMIN := $(filter tenant-admin,$(APPS_SERVICES))
 # Web apps that are built from CLINGROVE_WEB_DIR / pulled from their *_IMAGE.
 WEB_BUILD := $(if $(WEB_CLINIC_IMAGE),,$(filter web-clinic,$(APPS_SERVICES))) $(if $(WEB_PLATFORM_IMAGE),,$(filter web-platform,$(APPS_SERVICES)))
 WEB_PULL  := $(if $(WEB_CLINIC_IMAGE),$(filter web-clinic,$(APPS_SERVICES))) $(if $(WEB_PLATFORM_IMAGE),$(filter web-platform,$(APPS_SERVICES)))
+# IDE mode (CLG-148, docs/running/ide.md): services in IDE= run in your IDE, the web apps
+# always do (4200 clinic, 4201 platform); everything else stays in Docker.
+IDE_TABLE  := config/ide-services.txt
+IDE        ?=
+IDE_DOCKER := $(filter-out web-clinic web-platform $(IDE),$(APPS_SERVICES))
 
 .PHONY: help init check-secrets config lint gitleaks ci doctor rabbit-definitions \
-	check-keycloak-repo check-gateway-repo check-tenant-admin-repo check-web-repo up up-obs up-apps down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \n	test-db test-keycloak test-keycloak-config test-mailpit test-apps test-e3 test
+	check-keycloak-repo check-gateway-repo check-tenant-admin-repo check-web-repo up up-obs up-apps down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \
+	up-ide ide-env test-db test-keycloak test-keycloak-config test-mailpit test-apps test-e3 test
 
 help: ## List targets (default)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -119,6 +125,61 @@ ifneq ($(strip $(WEB_PULL)),)
 	$(COMPOSE_APPS) pull $(strip $(WEB_PULL))
 endif
 	$(COMPOSE_APPS) up -d --no-build --wait $(APPS_SERVICES)
+
+# Stops and removes the containers of the services in IDE= and of the web apps (each service
+# runs in one place), then runs up-apps for the rest with the gateway pointed at
+# host.docker.internal for them and a 10m response timeout (breakpoints). make up-apps
+# afterwards recreates the gateway with the container defaults and 10s.
+up-ide: ## IDE mode: IDE="tenant-admin ..." and the web apps run in your IDE, the rest in Docker (docs/running/ide.md)
+	@valid="$$(tr -d '\r' < $(IDE_TABLE) | awk '$$1 !~ /^#/ && NF {printf "%s ", $$1}')"; \
+	envs=""; \
+	for s in $(IDE); do \
+		line="$$(tr -d '\r' < $(IDE_TABLE) | awk -v s="$$s" '$$1 == s {print $$2, $$4}')"; \
+		if [ -z "$$line" ]; then \
+			echo "unknown service in IDE=: $$s" >&2; \
+			echo "valid names (from $(IDE_TABLE)): $$valid" >&2; \
+			exit 1; \
+		fi; \
+		set -- $$line; envs="$$envs $$2=http://host.docker.internal:$$1"; \
+	done; \
+	echo "IDE mode: removing the containers that now run in your IDE: $(strip $(IDE) web-clinic web-platform)"; \
+	$(COMPOSE_APPS) rm -sf $(IDE) web-clinic web-platform || exit $$?; \
+	env $$envs WEB_CLINIC_URI=http://host.docker.internal:4200 WEB_PLATFORM_URI=http://host.docker.internal:4201 \
+		GATEWAY_RESPONSE_TIMEOUT=10m $(MAKE) --no-print-directory up-apps APPS_SERVICES="$(IDE_DOCKER)" || exit $$?; \
+	echo; \
+	echo "IDE mode is up. The gateway (http://app.localhost:8080) now expects in your IDEs:"; \
+	for s in $(IDE); do \
+		set -- $$(tr -d '\r' < $(IDE_TABLE) | awk -v s="$$s" '$$1 == s {print $$2, $$3}'); \
+		echo "  $$s  port $$1, management $$2  (settings: make ide-env s=$$s)"; \
+	done; \
+	echo "  web-clinic    clingrove-web: npm run start:clinic    (port 4200)"; \
+	echo "  web-platform  clingrove-web: npm run start:platform  (port 4201)"; \
+	echo "Back to everything in Docker: make up-apps"
+
+ide-env: ## Print the environment for one service in your IDE, s=<service> (secret file paths, never values)
+	@if [ -z "$(s)" ]; then echo "usage: make ide-env s=<service>" >&2; exit 1; fi; \
+	set -- $$(tr -d '\r' < $(IDE_TABLE) | awk -v s="$(s)" '$$1 == s {print $$2, $$3}'); \
+	if [ -z "$$1" ]; then \
+		echo "unknown service: $(s)" >&2; \
+		echo "valid names (from $(IDE_TABLE)): $$(tr -d '\r' < $(IDE_TABLE) | awk '$$1 !~ /^#/ && NF {printf "%s ", $$1}')" >&2; \
+		exit 1; \
+	fi; \
+	[ -d secrets ] || { echo "secrets/ is missing; run: make init" >&2; exit 1; }; \
+	secrets_dir="$$(cd secrets && { pwd -W 2>/dev/null || pwd; })"; \
+	db="$$(echo "$(s)" | tr '-' '_')"; \
+	echo "SERVER_PORT=$$1"; \
+	echo "MANAGEMENT_SERVER_PORT=$$2"; \
+	echo "DB_URL=jdbc:postgresql://127.0.0.1:5432/clingrove_$$db"; \
+	echo "RABBITMQ_HOST=127.0.0.1"; \
+	echo "RABBITMQ_PORT=5672"; \
+	echo "KC_ISSUER_URI=http://127.0.0.1:8180/realms/clingrove"; \
+	echo "KC_JWK_SET_URI=http://127.0.0.1:8180/realms/clingrove/protocol/openid-connect/certs"; \
+	echo "KC_BASE_URL=http://127.0.0.1:8180"; \
+	echo "TZ=UTC"; \
+	echo "CLINGROVE_SECRETS_DIR=$$secrets_dir"; \
+	if [ -f "config/ide/$(s).env" ]; then \
+		tr -d '\r' < "config/ide/$(s).env" | grep -vE '^[[:space:]]*(#|$$)'; \
+	fi
 
 down-apps: ## Stop profile 'apps' only (gateway, echo-stub, tenant-admin, web apps); the rest of the stack keeps running
 	$(COMPOSE_APPS) stop $(APPS_SERVICES)
