@@ -412,7 +412,11 @@ table.
 | Point | Why |
 |---|---|
 | The web dev server may refuse the name `app.localhost` ("host not allowed") | Angular's dev server checks which names it answers to; it may need `--allowed-hosts` |
-| Live reload goes through the gateway | It uses a WebSocket; it should pass, to be tested |
+| Live reload goes through the gateway | The page opens its live-reload WebSocket at `ws://app.localhost:8080`, through the gateway; it should pass, to be tested in CLG-147. If the gateway doesn't pass it, the page falls back to `ws://localhost:4200`, which the CSP blocks: live reload stops, the app keeps working, refresh with F5 until a gateway task fixes it |
+| The gateway's CSP applies to the dev server's pages | **Decided: it stays exactly as in production.** No `localhost:4200`/`4201`, no `'unsafe-eval'`, no dev-only CSP setting, so your laptop shows the same CSP problems the real stack would. A CSP error found in IDE mode is fixed in the app or the gateway, never by loosening the CSP for dev |
+| The gateway's 10-second timeout vs breakpoints | **Decided: `make up-ide` raises it to 10 minutes.** The gateway waits 10s for a service, then answers 504, so a request held at a breakpoint would fail after 10s. `make up-ide` sets `GATEWAY_RESPONSE_TIMEOUT=10m`; `make up-apps` keeps 10s. Only this waiting time changes: security checks stay as in production (CLG-148) |
+| Another postgres on port 5432 | **Decided: documented, no code change.** A service in your IDE reaches postgres at `127.0.0.1:5432`. If a postgres installed on your computer holds 5432, `make up-ide` fails ("port already allocated"); if Docker's postgres is moved to another port, the IDE service silently connects to the wrong postgres. Run `make doctor` first and stop the other postgres; never move Docker's postgres port in IDE mode (CLG-149) |
+| The gateway's rate limit on page loads | It applies to every route, web files included: 20 requests at once, then 10 per second, per IP, before login. A dev-server page load sends more files than the production build and may get 429. To be measured in CLG-147; if it trips, a separate gateway task adds a higher limit for dev |
 | The gateway waits for echo-stub before starting | echo-stub stays in Docker in IDE mode: it's small, and `make test-e3` keeps working |
 | Windows Firewall | May ask once to let Docker reach Java and Node on your computer |
 | tenant-admin's three fixed `/run/secrets/…` paths | They go in `config/ide/tenant-admin.env`; the exact setting names come from its `application.yml` |
