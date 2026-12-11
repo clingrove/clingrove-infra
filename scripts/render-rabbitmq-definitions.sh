@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Render generated/rabbitmq-definitions.json (CLG-78) from db/services.txt and secrets/.
 # Users: clingrove_admin (administrator) and <svc>_svc per service key, all on vhost
-# 'clingrove' only. No exchanges, queues, bindings or policies: publishers declare their
+# 'clingrove' only. Permissions are ".*" for all three, except for the services listed in
+# config/rabbitmq/permissions.txt (CLG-169). No exchanges, queues, bindings or policies: publishers declare their
 # exchanges and consumers their queues (LLD-PLT-04 G-15).
 # Passwords are stored as rabbit_password_hashing_sha256 hashes:
 #   base64(salt4 + sha256(salt4 + password)). Passwords are never printed.
@@ -11,6 +12,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 services=db/services.txt
+permissions=config/rabbitmq/permissions.txt
 secrets=secrets
 out_dir=generated
 out=$out_dir/rabbitmq-definitions.json
@@ -50,9 +52,30 @@ user_json() { # name hash tags_json
     "$1" "$2" "$3"
 }
 
-perm_json() { # user
-  printf '    {"user": "%s", "vhost": "%s", "configure": ".*", "write": ".*", "read": ".*"}' "$1" "$vhost"
+json_escape() { # backslashes and quotes for a JSON string
+  local v=${1//\\/\\\\}
+  printf '%s' "${v//\"/\\\"}"
 }
+
+perm_json() { # user [configure write read]
+  printf '    {"user": "%s", "vhost": "%s", "configure": "%s", "write": "%s", "read": "%s"}' \
+    "$1" "$vhost" "$(json_escape "${2:-.*}")" "$(json_escape "${3:-.*}")" "$(json_escape "${4:-.*}")"
+}
+
+# Permission overrides: "<key> <configure> <write> <read>" per line (CLG-169).
+declare -A perm_override=()
+if [ -f "$permissions" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=$(printf '%s' "$line" | tr -d '\r')
+    case "$line" in ''|'#'*) continue ;; esac
+    read -r pkey pconf pwrite pread extra <<<"$line"
+    if [ -z "$pread" ] || [ -n "${extra:-}" ]; then
+      echo "invalid line in $permissions: '$line' (want: <key> <configure> <write> <read>)" >&2
+      exit 1
+    fi
+    perm_override[$pkey]="$pconf $pwrite $pread"
+  done <"$permissions"
+fi
 
 keys=()
 while IFS= read -r line || [ -n "$line" ]; do
@@ -68,7 +91,14 @@ users=$(user_json clingrove_admin "$(hash_secret mq_admin)" '["administrator"]')
 perms=$(perm_json clingrove_admin)
 for key in "${keys[@]}"; do
   users+=$',\n'$(user_json "${key}_svc" "$(hash_secret "mq_$key")" '[]')
-  perms+=$',\n'$(perm_json "${key}_svc")
+  pconf= pwrite= pread=
+  [ -n "${perm_override[$key]:-}" ] && read -r pconf pwrite pread <<<"${perm_override[$key]}"
+  perms+=$',\n'$(perm_json "${key}_svc" "$pconf" "$pwrite" "$pread")
+  unset 'perm_override[$key]'
+done
+for key in "${!perm_override[@]}"; do
+  echo "$permissions: unknown service key '$key' (not in $services)" >&2
+  exit 1
 done
 
 mkdir -p "$out_dir"

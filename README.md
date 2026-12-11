@@ -111,6 +111,7 @@ Every published port is bound to `127.0.0.1`; nothing listens on other interface
 | `alloy`    | `grafana/alloy:v1.22.0`            | `127.0.0.1:12345` (debug UI)                                | `observability` |
 | `grafana`  | `grafana/grafana:13.3.2`           | `127.0.0.1:3000`                                            | `observability` |
 | `tenant-admin` | built from `../clingrove-tenant-admin` (or `$TENANT_ADMIN_IMAGE`) | none (gateway -> `http://tenant-admin:8080`; actuator 8081 not published) | `apps` |
+| `patient` | `clingrove-patient:dev` (or `$PATIENT_IMAGE`; not built yet) | none (gateway -> `http://patient:8080`; actuator 8081 not published) | `apps` |
 | `web-clinic` | built from `../clingrove-web`, `APP=clinic` (or `$WEB_CLINIC_IMAGE`) | none (gateway -> `http://web-clinic:8080`) | `apps` |
 | `web-platform` | built from `../clingrove-web`, `APP=platform` (or `$WEB_PLATFORM_IMAGE`) | none (gateway -> `http://web-platform:8080`) | `apps` |
 
@@ -125,6 +126,7 @@ needed (for CLI tools that do not, use `127.0.0.1:8080`).
 |------|---------|-------|
 | Clinic web app | <http://app.localhost:8080> | service `web-clinic`, profile `apps`; `CLINGROVE_WEB_BASE_URL`: redirect URIs of `clingrove-web` |
 | Platform web app | <http://platform.localhost:8080> | service `web-platform`, profile `apps`; `CLINGROVE_PLATFORM_BASE_URL`: redirect URIs of `clingrove-tenant-admin` |
+| Patient intake | <http://intake.localhost:8080> | public intake host (CLG-169), served by the gateway like `app.localhost`; upstream `PATIENT_URI` (default `http://patient:8080`) |
 | API (gateway) | `http://127.0.0.1:8080/api/...` | profile `apps` (`make up-apps`) |
 | Keycloak | <http://127.0.0.1:8180> | own public address (A2), not behind the gateway; issuer `http://127.0.0.1:8180/realms/clingrove` |
 | Mailpit | <http://127.0.0.1:8025> | dev only; SMTP `mailpit:1025` on `internal` only |
@@ -153,6 +155,25 @@ container). tenant-admin is reached only through the gateway:
   them `service=tenant-admin` like every other container.
 - The gateway's platform-host IP allow-list is `127.0.0.1/32,::1/128,172.16.0.0/12` in dev:
   Docker Desktop hands host requests over from the bridge gateway (172.x.0.1).
+
+### patient in the apps profile (CLG-169)
+
+`patient` (LLD-PAT-90 §8) has the same shape as `tenant-admin`: profile `apps`, network
+`internal` only, no published ports, secrets from `/run/secrets`, waits for healthy
+`postgres`, `rabbitmq` and `keycloak`, healthcheck `/actuator/health/readiness` on 8081.
+
+- Image: `${PATIENT_IMAGE:-clingrove-patient:dev}` (build context `CLINGROVE_PATIENT_DIR`,
+  default `../clingrove-patient`). The image does not exist yet, so `patient` is not in
+  `APPS_SERVICES` and `make up-apps` does not start it; `docker compose --profile apps config`
+  validates it.
+- Environment: `DB_URL=jdbc:postgresql://postgres:5432/clingrove_patient`, `RABBITMQ_HOST`,
+  `RABBITMQ_PORT`, `KC_*` as tenant-admin, `CLINGROVE_INTAKE_BASE_URL=http://intake.localhost:8080`.
+- Secrets (`make init`): `db_patient_app|owner|platform`, `mq_patient` (E2), and the
+  `:key32` keys `patient_field_key`, `patient_blind_key`, `patient_intake_key`,
+  `patient_intake_session_key`, `patient_captcha_key`.
+- Host: `intake.localhost:8080` goes to the gateway like `app.localhost`; the gateway reaches
+  patient at `PATIENT_URI` (default `http://patient:8080`).
+- RabbitMQ: user `patient_svc` with narrowed permissions, see [RabbitMQ](#rabbitmq).
 
 ### Web apps in the apps profile (CLG-146)
 
@@ -230,6 +251,7 @@ listed in `secrets.manifest`. Read a value with `cat secrets/<name>` when you ne
 | tenant-admin Keycloak client | client secret, `KC_TENANT_ADMIN_CLIENT_SECRET` in keycloak-config | `secrets/kc_tenant_admin_client_secret`     |
 | tenant-admin field key | 32 random bytes, base64 (manifest `:key32`)  | `secrets/tenant_admin_field_key`                                              |
 | tenant-admin blind-index key | 32 random bytes, base64 (manifest `:key32`) | `secrets/tenant_admin_blind_key`                                         |
+| patient keys (CLG-169) | 32 random bytes each, base64 (manifest `:key32`): field, blind-index, intake, intake session, captcha | `secrets/patient_field_key`, `secrets/patient_blind_key`, `secrets/patient_intake_key`, `secrets/patient_intake_session_key`, `secrets/patient_captcha_key` |
 | Loki              | none (`auth_enabled: false`, dev only)        | -                                                                             |
 
 Rules: never commit `secrets/`, and never put secret values in `compose.yml`, `.env` files,
@@ -323,10 +345,15 @@ every boot, so after changing a `secrets/mq_*` file run `make up` and
 |-------------------|-----------------|-------------------------------------------------------|--------------------|
 | `clingrove_admin` | `administrator` | `.*` / `.*` / `.*`                                    | `secrets/mq_admin` |
 | `<svc>_svc`       | none            | `.*` / `.*` / `.*`                                    | `secrets/mq_<svc>` |
+| `patient_svc`     | none            | `^patient\..*` / `^(clingrove\.patient\|patient\..*\.retry\..*)$` / `^(clingrove\.tenant-admin\|patient\..*)$` | `secrets/mq_patient` |
 
 One `<svc>_svc` user per key in `db/services.txt` (10 users in total with the admin).
-Service users have no permissions on any other vhost; per-exchange narrowing comes with the
-event catalog. The definitions hold no exchanges, queues, bindings or policies: each
+Service users have no permissions on any other vhost. Per-service narrowing is listed in
+`config/rabbitmq/permissions.txt` (`<key> <configure> <write> <read>`, one line per
+service; a service without a line keeps `.*`). `patient_svc` (CLG-169, LLD-PAT-90 §7.1.7)
+configures only its own `patient.*` queues, writes to its exchange `clingrove.patient` and
+its own retry queues (`<queue>.retry.<wait>`), and reads `clingrove.tenant-admin` and its
+own queues. After editing the file run `make up` and `docker compose restart rabbitmq`. The definitions hold no exchanges, queues, bindings or policies: each
 publisher declares its exchange and each consumer its queues (HLD-001 §7.2, LLD-PLT-04
 G-15). A queue declared without arguments in `clingrove` is a quorum queue. Management UI:
 <http://127.0.0.1:15672>.
