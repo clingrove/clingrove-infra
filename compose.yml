@@ -32,6 +32,25 @@ secrets:
     file: ./secrets/tenant_admin_field_key
   tenant_admin_blind_key:
     file: ./secrets/tenant_admin_blind_key
+  # patient (CLG-169, LLD-PAT-90 §8)
+  db_patient_owner:
+    file: ./secrets/db_patient_owner
+  db_patient_app:
+    file: ./secrets/db_patient_app
+  db_patient_platform:
+    file: ./secrets/db_patient_platform
+  mq_patient:
+    file: ./secrets/mq_patient
+  patient_field_key:
+    file: ./secrets/patient_field_key
+  patient_blind_key:
+    file: ./secrets/patient_blind_key
+  patient_intake_key:
+    file: ./secrets/patient_intake_key
+  patient_intake_session_key:
+    file: ./secrets/patient_intake_session_key
+  patient_captcha_key:
+    file: ./secrets/patient_captcha_key
 
 volumes:
   clingrove_pgdata:
@@ -372,6 +391,54 @@ services:
       retries: 12
       start_period: 40s
 
+  # patient (CLG-169, LLD-PAT-90 §8): same shape as tenant-admin. Image from PATIENT_IMAGE
+  # (default clingrove-patient:dev, built from the sibling repo once it exists). Not in the
+  # Makefile's APPS_SERVICES yet, so make up-apps does not start it; start it explicitly with
+  # make up-apps APPS_SERVICES="... patient" once the image exists.
+  patient:
+    build:
+      context: ${CLINGROVE_PATIENT_DIR:-../clingrove-patient}
+    image: ${PATIENT_IMAGE:-clingrove-patient:dev}
+    restart: unless-stopped
+    profiles: [apps]
+    environment:
+      KC_ISSUER_URI: http://127.0.0.1:8180/realms/clingrove
+      KC_JWK_SET_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs
+      KC_BASE_URL: http://keycloak:8080
+      # One JDBC URL for the app, owner (Flyway) and platform logins; passwords from
+      # /run/secrets.
+      DB_URL: jdbc:postgresql://postgres:5432/clingrove_patient
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      # Public intake address (served by the gateway, like app.localhost).
+      CLINGROVE_INTAKE_BASE_URL: http://intake.localhost:8080
+      TZ: UTC
+    secrets:
+      - db_patient_app
+      - db_patient_owner
+      - db_patient_platform
+      - mq_patient
+      - patient_field_key
+      - patient_blind_key
+      - patient_intake_key
+      - patient_intake_session_key
+      - patient_captcha_key
+    # No published ports: the gateway reaches it at http://patient:8080.
+    networks:
+      - internal
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8081/actuator/health/readiness || exit 1"]
+      interval: 10s
+      retries: 12
+      start_period: 40s
+
   # Web apps (CLG-146): one nginx image per app from the sibling repo clingrove-web
   # (build arg APP), or a published image via WEB_CLINIC_IMAGE / WEB_PLATFORM_IMAGE.
   # No published ports: the gateway serves them on app.localhost / platform.localhost and
@@ -432,6 +499,7 @@ services:
       # Upstream addresses (CLG-148). make up-apps sets none: the containers. make up-ide
       # points the services in IDE= and the web apps at host.docker.internal (your IDEs).
       TENANT_ADMIN_URI: ${TENANT_ADMIN_URI:-http://tenant-admin:8080}
+      PATIENT_URI: ${PATIENT_URI:-http://patient:8080}
       WEB_CLINIC_URI: ${WEB_CLINIC_URI:-http://web-clinic:8080}
       WEB_PLATFORM_URI: ${WEB_PLATFORM_URI:-http://web-platform:8080}
       # Upstream response timeout: 10s as in production; make up-ide sets 10m so a request

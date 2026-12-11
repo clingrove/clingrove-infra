@@ -1,0 +1,10 @@
+# Per-service RabbitMQ permissions on vhost clingrove (CLG-169), read by
+# scripts/render-rabbitmq-definitions.sh. One line per service key from db/services.txt:
+#   <service key> <configure> <write> <read>
+# Each field is a RabbitMQ regex, written as-is (no JSON escaping, no spaces). A service
+# without a line here keeps the default ".*" ".*" ".*". Names: docs/messaging/basics.md §12.
+#
+# patient (LLD-PAT-90 §7.1.7): declares only its own patient.* queues; publishes to its
+# exchange clingrove.patient and moves failed messages to its own retry queues
+# (<queue>.retry.<wait>); consumes from clingrove.tenant-admin and its own queues.
+patient ^patient\..* ^(clingrove\.patient|patient\..*\.retry\..*)$ ^(clingrove\.tenant-admin|patient\..*)$
