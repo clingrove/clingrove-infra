@@ -391,6 +391,39 @@ services:
       retries: 12
       start_period: 40s
 
+  # clingrove-ocr (CLG-197, LLD-PAT-90 §6, §8): reads ID card images for patient intake.
+  # Image from OCR_IMAGE (default clingrove-ocr:dev, built from the sibling repo; the jar
+  # first: ./gradlew bootJar there). Only patient calls it, at http://clingrove-ocr:8080:
+  # network internal only, no published ports, not routed by the gateway. It never stores
+  # an image: uploads stay in memory, no volumes, read-only root filesystem (only a tmpfs
+  # /tmp for the JVM). The PaddleOCR models are baked into the image, so it needs no network
+  # beyond internal. Readiness (8081, never published) is UP once the models are loaded.
+  clingrove-ocr:
+    build:
+      context: ${CLINGROVE_OCR_DIR:-../clingrove-ocr}
+    image: ${OCR_IMAGE:-clingrove-ocr:dev}
+    restart: unless-stopped
+    profiles: [apps]
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      # Validates the caller's token (same Keycloak addresses as the other services).
+      KC_ISSUER_URI: http://127.0.0.1:8180/realms/clingrove
+      KC_JWK_SET_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs
+      TZ: UTC
+    networks:
+      - internal
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8081/actuator/health/readiness || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 120s
+
   # patient (CLG-169, LLD-PAT-90 §8): same shape as tenant-admin. Image from PATIENT_IMAGE
   # (default clingrove-patient:dev, built from the sibling repo once it exists). Not in the
   # Makefile's APPS_SERVICES yet, so make up-apps does not start it; start it explicitly with
@@ -412,6 +445,8 @@ services:
       RABBITMQ_PORT: "5672"
       # Public intake address (served by the gateway, like app.localhost).
       CLINGROVE_INTAKE_BASE_URL: http://intake.localhost:8080
+      # clingrove.patient.ocr.base-url (CLG-197): ID card OCR over the internal network.
+      CLINGROVE_PATIENT_OCR_BASE_URL: http://clingrove-ocr:8080
       TZ: UTC
     secrets:
       - db_patient_app
@@ -427,6 +462,8 @@ services:
     networks:
       - internal
     depends_on:
+      clingrove-ocr:
+        condition: service_healthy
       postgres:
         condition: service_healthy
       rabbitmq:

@@ -112,6 +112,7 @@ Every published port is bound to `127.0.0.1`; nothing listens on other interface
 | `grafana`  | `grafana/grafana:13.3.2`           | `127.0.0.1:3000`                                            | `observability` |
 | `tenant-admin` | built from `../clingrove-tenant-admin` (or `$TENANT_ADMIN_IMAGE`) | none (gateway -> `http://tenant-admin:8080`; actuator 8081 not published) | `apps` |
 | `patient` | `clingrove-patient:dev` (or `$PATIENT_IMAGE`; not built yet) | none (gateway -> `http://patient:8080`; actuator 8081 not published) | `apps` |
+| `clingrove-ocr` | built from `../clingrove-ocr` (or `$OCR_IMAGE`) | none (only patient calls it, at `http://clingrove-ocr:8080`; actuator 8081 not published) | `apps` |
 | `web-clinic` | built from `../clingrove-web`, `APP=clinic` (or `$WEB_CLINIC_IMAGE`) | none (gateway -> `http://web-clinic:8080`) | `apps` |
 | `web-platform` | built from `../clingrove-web`, `APP=platform` (or `$WEB_PLATFORM_IMAGE`) | none (gateway -> `http://web-platform:8080`) | `apps` |
 
@@ -174,6 +175,36 @@ container). tenant-admin is reached only through the gateway:
 - Host: `intake.localhost:8080` goes to the gateway like `app.localhost`; the gateway reaches
   patient at `PATIENT_URI` (default `http://patient:8080`).
 - RabbitMQ: user `patient_svc` with narrowed permissions, see [RabbitMQ](#rabbitmq).
+- OCR: `CLINGROVE_PATIENT_OCR_BASE_URL=http://clingrove-ocr:8080` (property
+  `clingrove.patient.ocr.base-url`), and `patient` waits for a healthy `clingrove-ocr`.
+
+### clingrove-ocr in the apps profile (CLG-197)
+
+`clingrove-ocr` (LLD-PAT-90 §6, §8) reads the text on ID card images for patient intake
+(Spring Boot plus a PaddleOCR worker in the same container). `patient` is its only caller.
+
+- **No published ports.** Only `patient` calls it, at `http://clingrove-ocr:8080` on the
+  `internal` network. The gateway has no route to it, so the host and the browser cannot
+  reach it. Actuator (8081) is not published either. It still checks the caller's Keycloak
+  token (`KC_ISSUER_URI`, `KC_JWK_SET_URI`) and waits for a healthy `keycloak`.
+- **It never stores images.** Uploads stay in memory (multipart threshold above the size
+  limit, ImageIO disk cache off), and the service has no database. In compose it has no
+  volumes and a read-only root filesystem (`read_only: true`). Its only writable path is a
+  tmpfs `/tmp` for the JVM, which lives in memory and goes away with the container.
+- No secrets. The PaddleOCR models are baked into the image at build time, so it needs no
+  internet access at runtime.
+- Healthcheck: `/actuator/health/readiness` on 8081. It turns UP once the models are loaded
+  (`start_period` 120s).
+- Image: `${OCR_IMAGE:-clingrove-ocr:dev}` (build context `CLINGROVE_OCR_DIR`, default
+  `../clingrove-ocr`; the jar first). The image is about 2 GB, so `clingrove-ocr` is not in
+  the default `APPS_SERVICES`. Start it on its own:
+
+  ```bash
+  (cd ../clingrove-ocr && ./gradlew bootJar)
+  docker compose --profile apps build clingrove-ocr
+  docker compose --profile apps up -d --no-build --wait clingrove-ocr
+  # or a published image: OCR_IMAGE=<image> docker compose --profile apps up -d --wait clingrove-ocr
+  ```
 
 ### Web apps in the apps profile (CLG-146)
 
