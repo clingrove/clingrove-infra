@@ -21,6 +21,9 @@ export KEYCLOAK_PASSWORD
 # tenant-admin confidential client secret (CLG-114), all environments.
 KC_TENANT_ADMIN_CLIENT_SECRET="$(read_secret kc_tenant_admin_client_secret)"
 export KC_TENANT_ADMIN_CLIENT_SECRET
+# patient-service confidential client secret (clingrove-patient), all environments.
+KC_PATIENT_CLIENT_SECRET="$(read_secret kc_patient_client_secret)"
+export KC_PATIENT_CLIENT_SECRET
 
 # realm/base/*.yaml always; realm/dev/*.yaml only in dev. Files are imported in this
 # order, sorted by name inside each folder (spike CLG-87 Q3).

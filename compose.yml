@@ -28,6 +28,8 @@ secrets:
     file: ./secrets/mq_tenant_admin
   kc_tenant_admin_client_secret:
     file: ./secrets/kc_tenant_admin_client_secret
+  kc_patient_client_secret:
+    file: ./secrets/kc_patient_client_secret
   tenant_admin_field_key:
     file: ./secrets/tenant_admin_field_key
   tenant_admin_blind_key:
@@ -234,6 +236,7 @@ services:
       - kc_admin
       - kc_dev_user_password
       - kc_tenant_admin_client_secret
+      - kc_patient_client_secret
     volumes:
       - ./config/keycloak-config/entrypoint.sh:/opt/clingrove/entrypoint.sh:ro
       - ${CLINGROVE_KEYCLOAK_DIR:-../clingrove-keycloak}/realm:/config:ro
@@ -458,6 +461,8 @@ services:
       - patient_intake_key
       - patient_intake_session_key
       - patient_captcha_key
+      # Client credentials of clingrove-patient: service token for clingrove-ocr /read.
+      - kc_patient_client_secret
     # No published ports: the gateway reaches it at http://patient:8080.
     networks:
       - internal
