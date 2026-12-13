@@ -11,6 +11,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVICES_FILE="${SERVICES_FILE:-$SCRIPT_DIR/services.txt}"
 EXTRA_ROLES_FILE="${EXTRA_ROLES_FILE:-$SCRIPT_DIR/extra-roles.txt}"
+EXTENSIONS_FILE="${EXTENSIONS_FILE:-$SCRIPT_DIR/extensions.txt}"
 SECRETS_DIR="${SECRETS_DIR:-/clingrove-secrets}"
 PGUSER="${POSTGRES_USER:-postgres}"
 
@@ -169,6 +170,30 @@ create_extra_roles() {
   done < "$EXTRA_ROLES_FILE"
 }
 
+# Extensions (db/extensions.txt): "<database> <extension>" pairs, created as superuser
+# because the <svc>_owner login that runs Flyway may not create extensions. IF NOT EXISTS
+# keeps it idempotent; an extension already there is left as it is.
+create_extensions() {
+  [[ -f "$EXTENSIONS_FILE" ]] || return 0
+  local line db ext rest
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"
+    line="${line//$'\r'/}"
+    read -r db ext rest <<<"$line" || true
+    [[ -z "${db:-}" ]] && continue
+    if [[ -z "${ext:-}" || -n "${rest:-}" || ! "$db" =~ ^[a-z_]+$ || ! "$ext" =~ ^[a-z0-9_]+$ ]]; then
+      echo "bootstrap: invalid line '$line' in $EXTENSIONS_FILE (expected: <database> <extension>)" >&2
+      exit 1
+    fi
+    if [[ "$(psql_su -c "SELECT 1 FROM pg_database WHERE datname = '$db'")" != "1" ]]; then
+      echo "bootstrap: database $db for extension $ext does not exist" >&2
+      exit 1
+    fi
+    psql_db "$db" -c "CREATE EXTENSION IF NOT EXISTS $ext SCHEMA public"
+    echo "database $db: extension $ext present"
+  done < "$EXTENSIONS_FILE"
+}
+
 main() {
   read_services
   local key
@@ -176,6 +201,7 @@ main() {
     create_database "$key"
     create_roles "$key"
   done
+  create_extensions
   create_extra_roles
   create_keycloak
   echo "bootstrap: done (${#SERVICES[@]} services):" \

@@ -28,7 +28,8 @@ Find the line that describes you, and follow it from left to right.
 | **Stuck on an error** | [Troubleshooting](troubleshooting/README.md): find your message | The folder of the part that fails, from [All docs](#all-docs) |
 | **Looking for a command** | [The main shortcuts](make/README.md#the-main-shortcuts) | [Every shortcut](make/reference.md), if it isn't there |
 | **Working on one part** (database, RabbitMQ, Keycloak, gateway, secrets) | That part's folder, from [All docs](#all-docs) | Its `README.md` first, then its other pages |
-| **Doing a common task** (change a password, add a service…) | [How-to](how-to/README.md): the recipe | The page it links to, for why |
+| **Doing a common task** (change a password, add a secret…) | [How-to](how-to/README.md): the recipe | The page it links to, for why |
+| **Adding a business service** | [Services: Adding a business service](services/new-service.md): every repo, in order | [Run a service in IntelliJ](running/ide-run-service.md) |
 | **Stuck on a word** | [Glossary](glossary/README.md) | The page it links to |
 
 Not sure? Start with the first line.
@@ -207,11 +208,11 @@ Every folder starts at its `README.md`.
 | **Start here** | | |
 | `overview.md` | This page: the big picture, and the way to every other doc | Ready |
 | **Do it** | | |
-| [`running/`](running/README.md) | From clone to running, step by step; checking it works; after a `git pull`; services in your IDE (make up-ide); a new service in IDE mode | Ready |
+| [`running/`](running/README.md) | From clone to running, step by step; checking it works; after a `git pull`; services in your IDE (make up-ide); run a service in IntelliJ step by step | Ready |
 | [`make/`](make/README.md) | What `make` is, the main shortcuts, and a reference of all 32 | Ready |
 | [`how-to/`](how-to/README.md) | Short recipes: find or change a password, add a service or a secret, reload the realm, follow a request | Ready |
 | **Understand** | | |
-| [`services/`](services/README.md) | Every container by group: image, port, what it waits for, files and shortcuts | Ready |
+| [`services/`](services/README.md) | Every container by group: image, port, what it waits for, files and shortcuts; adding a business service, the full checklist | Ready |
 | [`secrets/`](secrets/README.md) | How passwords and keys are named, made, given to containers and changed | Ready |
 | [`database/`](database/README.md) | One database per service, its three logins, the setup script, logging in | Ready |
 | [`messaging/`](messaging/README.md) | RabbitMQ from zero; then users, vhost, how services log in | Ready |

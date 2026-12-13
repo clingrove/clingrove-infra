@@ -7,6 +7,7 @@ Changing a login's password, adding a service or a login. Part of [Database
 
 - [Changing a login's password](#changing-a-logins-password)
 - [Adding a service or a login](#adding-a-service-or-a-login)
+- [Adding an extension](#adding-an-extension)
 
 ## Changing a login's password
 
@@ -37,3 +38,18 @@ only when the volume is empty, and tenant-admin's login would fail.
 2. Add `db_<login>` to `secrets.manifest`, then `make init`.
 3. `make db-bootstrap`: creates the login with only the right to connect.
 4. Grant it the tables it needs in the owning service's migrations.
+
+## Adding an extension
+
+A service's migration that runs `CREATE EXTENSION` fails with `permission denied to
+create extension`: its Flyway login, `<service>_owner`, isn't a superuser. The bootstrap
+creates extensions instead.
+
+1. Add a line `<database> <extension>` to `db/extensions.txt`, e.g.
+   `clingrove_patient pg_trgm`.
+2. `make db-bootstrap`: creates it as superuser, in schema `public` of that database.
+3. Keep `CREATE EXTENSION IF NOT EXISTS <extension>;` in the service's migration: it
+   then only checks, and documents the need.
+
+The extension must ship with the postgres image; the contrib ones (`pg_trgm`,
+`btree_gin`, `pgcrypto`, …) do.

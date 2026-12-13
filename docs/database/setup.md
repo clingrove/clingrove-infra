@@ -25,12 +25,13 @@ sequenceDiagram
   You->>M: make up (first time, empty volume)
   M->>P: start
   P->>B: run db/initdb/10-bootstrap.sh, which runs bootstrap.sh
-  B->>B: read db/services.txt and db/extra-roles.txt
+  B->>B: read db/services.txt, db/extensions.txt and db/extra-roles.txt
   loop each service
     B->>P: create database clingrove_<service> (if missing)
     B->>S: read db_<service>_owner, _app, _platform
     B->>P: create the 3 logins (if missing), set passwords and rights
   end
+  B->>P: create the extensions as superuser (e.g. pg_trgm in clingrove_patient)
   B->>P: create the extra logins, then the keycloak database and login
   B-->>P: done: print a summary
 ```
@@ -55,7 +56,8 @@ bootstrap: done (9 services): databases created 0/kept 10, roles created 0/updat
 while setting them, so they never show in the output or the logs.
 
 **Run `make db-bootstrap` yourself** when:
-- a service was added to `db/services.txt`, or a login to `db/extra-roles.txt`,
+- a service was added to `db/services.txt`, a login to `db/extra-roles.txt`, or an
+  extension to `db/extensions.txt`,
 - the rights in `db/bootstrap.sh` changed,
 - you changed a `db_*` password.
 

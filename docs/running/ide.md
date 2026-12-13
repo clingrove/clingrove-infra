@@ -19,7 +19,7 @@ in the [clingrove-infra docs](../overview.md).
 - [One request, start to end](#one-request-start-to-end)
 - [What changes, what doesn't](#what-changes-what-doesnt)
 - [Your day in IDE mode](#your-day-in-ide-mode)
-- [Adding a new service, e.g. patient](#adding-a-new-service-eg-patient)
+- [Adding a new service](#adding-a-new-service)
 - [Why the gateway stays in Docker](#why-the-gateway-stays-in-docker)
 - [Later: services calling each other](#later-services-calling-each-other)
 - [Decisions and open points](#decisions-and-open-points)
@@ -172,7 +172,7 @@ services that leave it, and run `make up-ide` again with the new list.
 **Onboarded means** the service has its line in `config/ide-services.txt`. Today
 tenant-admin and patient have one; any other name, e.g. `make up-ide IDE="billing"`, stops
 with "unknown service" and the list of valid names, before anything changes. To onboard a new service, follow
-[Adding a new service, e.g. patient](#adding-a-new-service-eg-patient).
+[Adding a new service](#adding-a-new-service).
 
 A service in `IDE=` that you haven't started in IntelliJ answers **503** through the
 gateway. Start it, and the next request works.
@@ -228,7 +228,7 @@ Each business service is in exactly one place: never both, never neither.
 
 For example, with `make up-ide IDE="tenant-admin"` and patient's container started
 (patient isn't in `APPS_SERVICES` yet, see
-[A service in the table but not started anywhere](ide-new-service.md#a-service-in-the-table-but-not-started-anywhere)):
+[A service in the table but not started anywhere](../services/new-service.md#a-service-in-the-table-but-not-started-anywhere)):
 
 ```mermaid
 flowchart LR
@@ -300,7 +300,7 @@ small file lists every service that can run in the IDE, `config/ide-services.txt
 ```text
 # service       port   management   gateway setting
 tenant-admin    8090   8091         TENANT_ADMIN_URI
-patient         8092   8093         PATIENT_URI
+patient         8092   8093         PATIENT_URI        clingrove-ocr
 ```
 
 Today it has two lines: tenant-admin and patient.
@@ -311,6 +311,7 @@ Today it has two lines: tenant-admin and patient.
 | port | Where it listens in your IDE. Each service has its own, so several can run together. |
 | management | Its health and actuator port in your IDE |
 | gateway setting | The gateway setting that holds this service's address |
+| helpers (optional) | Docker services, comma-separated, that `make up-ide` starts while this service is in `IDE=`, e.g. `clingrove-ocr` for patient |
 
 **Why not port 8080?** On your computer, 8080 is the gateway's door. Two programs can't
 share a port, so IDE services start at 8090 and go up by 2: 8090 and 8091 for the first,
@@ -655,25 +656,13 @@ Changes you made in IDE mode are in the image only after this `make up-apps`.
 | A native postgres on 5432 | Services → `postgresql-x64-…` → Stop | `brew services stop postgresql` | `sudo systemctl stop postgresql` |
 | Dev server not reachable from Docker | — | — | Dev servers must listen on all addresses, not only `127.0.0.1`. The `clingrove-web` scripts already do (CLG-147) |
 
-## Adding a new service, e.g. patient
+## Adding a new service
 
-patient is onboarded (its line is in `config/ide-services.txt`). These four steps are
-what made it work in IDE mode, and what any new service needs:
-
-1. **`compose.yml`:** add patient as an app, in the `apps` profile, like any new app
-   (see [Gateway: How a new app joins](../gateway/new-app.md)).
-2. **`config/ide-services.txt`:** add one line: `patient 8092 8093 PATIENT_URI`.
-3. **Gateway repo:** give patient's route its address from a setting,
-   `${PATIENT_URI:http://patient:8080}`, the same pattern as tenant-admin. In
-   `compose.yml`, pass it to the gateway the same way:
-   `PATIENT_URI: ${PATIENT_URI:-http://patient:8080}`.
-4. **Only if patient needs extra, non-secret settings:** add `config/ide/patient.env`.
-   Its secrets come from `CLINGROVE_SECRETS_DIR`, like tenant-admin's.
-
-Then `make up-ide IDE="patient"` works.
-
-The full checklist, the patient example as it is now, the checks and the traps:
-[A new service in IDE mode](ide-new-service.md).
+A service runs in IDE mode once it has its line in `config/ide-services.txt`, its gateway
+address is a setting (`<SVC>_URI`), and its secrets come from `CLINGROVE_SECRETS_DIR`. The
+whole onboarding, every repo and IDE mode included, is one checklist: [Services: Adding a
+business service](../services/new-service.md). Running it afterwards: [Run a service in
+IntelliJ](ide-run-service.md).
 
 ## Why the gateway stays in Docker
 

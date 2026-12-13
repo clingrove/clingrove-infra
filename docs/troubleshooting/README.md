@@ -13,6 +13,7 @@ prints a fix for each. It changes nothing.
 - [While `make up-apps` builds](#while-make-up-apps-builds)
 - [Once it's running](#once-its-running)
 - [In IDE mode](#in-ide-mode)
+- [A service's first start](#a-services-first-start)
 - [Terminal problems on Windows](#terminal-problems-on-windows)
 - [Starting from zero](#starting-from-zero)
 
@@ -65,7 +66,7 @@ the wiring and names what is wrong.
 | `make up-ide` fails with `port is already allocated` on 5432 | A PostgreSQL installed on your computer holds 5432 | Stop it (Windows: Services, `postgresql-x64-…`), then `make up-ide` again. Don't move Docker's postgres port: `make ide-env` always prints `127.0.0.1:5432` |
 | `make up-ide` fails with `port is already allocated` on 8180 | Another Keycloak holds 8180, often the `clingrove-keycloak-ci` container | `docker stop clingrove-keycloak-ci`, then `make up-ide` again |
 | The service in IntelliJ connects, but its tables or logins are wrong | It reached another postgres on 5432, not Docker's | Stop the other postgres. `make doctor` shows who holds 5432 |
-| `unknown service in IDE=: <name>` | The name isn't in `config/ide-services.txt` | Use a name from the list it prints. A new service needs a line there, see [Adding a new service](../running/ide.md#adding-a-new-service-eg-patient) |
+| `unknown service in IDE=: <name>` | The name isn't in `config/ide-services.txt` | Use a name from the list it prints. A new service needs a line there, see [Adding a business service](../services/new-service.md#step-8-ide-mode) |
 | `503` from `/api/v1/admin/…` | tenant-admin is in `IDE=` but not running in your IDE | Start it in IntelliJ, on the port `make ide-env` prints |
 | `504` after a breakpoint | The gateway still has the 10-second timeout: it was started by `make up-apps` | `make up-ide IDE="…"` again: it sets 10 minutes |
 | The page at `app.localhost:8080` answers `503` | The web dev server isn't running | In `clingrove-web`: `npm run start:clinic` (platform: `npm run start:platform`) |
@@ -73,6 +74,24 @@ the wiring and names what is wrong.
 | Windows asks to let Java or Node through the firewall | Docker reaches your IDE through `host.docker.internal` | Allow it for private networks |
 | `make test-ide`: `the stack is not in IDE mode` | The stack was started by `make up-apps` | `make up-ide IDE="…"` first |
 | `make test-e3`: `the gateway runs in IDE mode` | `make test-e3` needs the full stack | `make up-apps` first |
+| `make test-ide`: `<svc> is not in IDE= but its container isn't running` | The service is in `APPS_SERVICES` but its container isn't running | Start it, or put it in `IDE=` |
+| A feature that calls a helper container fails in IntelliJ (patient: ID card scan) | The helper isn't started, or the service lacks its loopback address | `make up-ide IDE="<svc>"` starts the helpers of its table line; paste `make ide-env s=<svc>` again and restart the service. See [Adding a business service: IDE mode](../services/new-service.md#step-8-ide-mode) |
+
+## A service's first start
+
+Errors met when a service starts for the first time, in IntelliJ or in Docker. The
+checklist that prevents them: [Adding a business service](../services/new-service.md).
+
+| You see | Cause | Fix |
+|---|---|---|
+| `Detected resolved migration not applied to database: 4.3` (any service, e.g. tenant-admin restarting) | The database ran a platform migration with a higher number (5.1) before a library added 4.3; `PlatformFlywayRunner` doesn't allow out-of-order migrations | Local data not needed: `make reset`, then start again. The permanent fix belongs in `clingrove-platform-data` |
+| `permission denied to create extension "<name>"` | `<key>_owner` may not create extensions | Add `clingrove_<key> <name>` to `db/extensions.txt`, `make db-bootstrap`, start again. See [Database: Adding an extension](../database/changes.md#adding-an-extension) |
+| `ACCESS_REFUSED - configure access to exchange '…' … refused for user '<key>_svc'` (or `write`, `read`) | Its line in `config/rabbitmq/permissions.txt` doesn't allow that operation | Fix the line, `make rabbit-definitions`, `docker compose up -d --force-recreate rabbitmq`, restart the service. See [Messaging: A service's permissions](../messaging/changes.md#a-services-permissions) |
+| `rabbitmqctl list_permissions` still shows the old rule | RabbitMQ was restarted, not recreated, and kept the old file | `docker compose up -d --force-recreate rabbitmq` |
+| `Could not resolve placeholder '…'` for a secret | The service doesn't read secrets from `CLINGROVE_SECRETS_DIR`, or the run configuration lacks it | [Adding a business service: Step 1](../services/new-service.md#step-1-service-repo-settings); paste `make ide-env s=<svc>` again |
+| `502` or `503` from the gateway for the service's routes | Nothing listens on its table port | Start it in IntelliJ with the pasted settings; check `SERVER_PORT` |
+| The gateway still calls the container | The gateway doesn't read `<SVC>_URI` | [Adding a business service: Step 7](../services/new-service.md#step-7-gateway), then `make up-ide` again |
+| The service has no data from another service | Its queues didn't exist when the events were published | Ask the publisher to send again (tenant-admin: **Resend org data**) |
 
 ## Terminal problems on Windows
 
@@ -80,6 +99,7 @@ the wiring and names what is wrong.
 |---|---|---|
 | `Unterminated quoted string` in cmd | cmd doesn't treat `'...'` as quotes | Open a shell in the container first (`docker compose exec postgres bash`), then run the command there, or use Git Bash |
 | A command with `$(...)` runs on your machine instead of in the container | PowerShell and Git Bash expand `$(...)` inside double quotes | Open a shell in the container first, as above |
+| `docker compose exec … /etc/…` says `C:/Program Files/Git/etc/…: No such file or directory` | Git Bash turns a `/…` argument into a Windows path | Put `MSYS_NO_PATHCONV=1` in front of the command |
 
 ## Starting from zero
 

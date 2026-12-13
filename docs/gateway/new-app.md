@@ -1,7 +1,8 @@
 # Gateway and apps: Adding an app
 
 The rules a new app follows to join the stack. Part of [Gateway and apps](README.md) in
-the [clingrove-infra docs](../overview.md).
+the [clingrove-infra docs](../overview.md). This is step 5 of the full onboarding
+checklist, [Services: Adding a business service](../services/new-service.md).
 
 ## How a new app joins the stack
 
@@ -28,17 +29,6 @@ services already have.
 
 ## In IDE mode
 
-To let the new app run in your IDE with `make up-ide`, four more steps. patient is
-the example; see [Services in your IDE](../running/ide.md#adding-a-new-service-eg-patient).
-
-| Step | Where | What |
-|---|---|---|
-| 1 | `compose.yml` | The app joins the stack as above, in the `apps` profile |
-| 2 | `config/ide-services.txt` | One line: name, port, management port, gateway setting, e.g. `patient 8092 8093 PATIENT_URI`. Ports go up by 2 from the last line |
-| 3 | Gateway repo and `compose.yml` | The gateway route reads its address from a setting with the container as default, `${PATIENT_URI:http://patient:8080}`. `compose.yml` passes it to the gateway: `PATIENT_URI: ${PATIENT_URI:-http://patient:8080}` |
-| 4 | `config/ide/patient.env` | Only for extra, non-secret settings. Secrets come from `CLINGROVE_SECRETS_DIR` |
-
-Then `make up-ide IDE="patient"`, `make ide-env s=patient` and `make test-ide` work
-for it, with no change to the `Makefile`.
-
-Step by step, with checks and traps: [A new service in IDE mode](../running/ide-new-service.md).
+To let the app run in your IDE with `make up-ide`: the gateway setting, its line in
+`config/ide-services.txt` (with its helpers) and `config/ide/<svc>.env`. See steps 7 and 8
+of [Services: Adding a business service](../services/new-service.md#step-7-gateway).

@@ -1,0 +1,9 @@
+# PostgreSQL extensions a service's migrations need (CLG-172 follow-up).
+# Format: one "<database> <extension>" pair per line; # starts a comment, blank lines ignored.
+# Only a superuser may create an extension, and the <svc>_owner login that runs Flyway is
+# not one. So db/bootstrap.sh creates each extension here as superuser, in schema public
+# of <database>; the service's migration keeps "CREATE EXTENSION IF NOT EXISTS ...", which
+# then only checks. The extension must ship with the postgres image (contrib is included).
+# Run make db-bootstrap after adding a line.
+clingrove_patient pg_trgm
+clingrove_patient btree_gin

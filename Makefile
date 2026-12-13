@@ -23,10 +23,15 @@ WEB_CLINIC_IMAGE ?=
 export WEB_CLINIC_IMAGE
 WEB_PLATFORM_IMAGE ?=
 export WEB_PLATFORM_IMAGE
+CLINGROVE_OCR_DIR ?= ../clingrove-ocr
+export CLINGROVE_OCR_DIR
+OCR_IMAGE ?=
+export OCR_IMAGE
 # Long-running services of profile 'apps'. Override to start fewer, e.g. CI e3-e2e:
 # make up-apps APPS_SERVICES="gateway echo-stub" (no tenant-admin or web repo/image needed).
 APPS_SERVICES ?= gateway echo-stub tenant-admin web-clinic web-platform
 WITH_TENANT_ADMIN := $(filter tenant-admin,$(APPS_SERVICES))
+WITH_OCR          := $(filter clingrove-ocr,$(APPS_SERVICES))
 # Web apps that are built from CLINGROVE_WEB_DIR / pulled from their *_IMAGE.
 WEB_BUILD := $(if $(WEB_CLINIC_IMAGE),,$(filter web-clinic,$(APPS_SERVICES))) $(if $(WEB_PLATFORM_IMAGE),,$(filter web-platform,$(APPS_SERVICES)))
 WEB_PULL  := $(if $(WEB_CLINIC_IMAGE),$(filter web-clinic,$(APPS_SERVICES))) $(if $(WEB_PLATFORM_IMAGE),$(filter web-platform,$(APPS_SERVICES)))
@@ -34,7 +39,10 @@ WEB_PULL  := $(if $(WEB_CLINIC_IMAGE),$(filter web-clinic,$(APPS_SERVICES))) $(i
 # always do (4200 clinic, 4201 platform); everything else stays in Docker.
 IDE_TABLE  := config/ide-services.txt
 IDE        ?=
-IDE_DOCKER := $(filter-out web-clinic web-platform $(IDE),$(APPS_SERVICES))
+# Helpers (5th column of the table, comma-separated) of the services in IDE=: they run in
+# Docker while their service is in your IDE, e.g. clingrove-ocr for patient.
+IDE_HELPERS := $(sort $(shell tr -d '\r' < $(IDE_TABLE) | awk -v ide=" $(IDE) " '$$1 ~ /^[a-z]/ && NF >= 5 && index(ide, " " $$1 " ") { gsub(",", " ", $$5); print $$5 }'))
+IDE_DOCKER := $(filter-out web-clinic web-platform $(IDE),$(APPS_SERVICES)) $(filter-out $(APPS_SERVICES),$(IDE_HELPERS))
 
 .PHONY: help init check-secrets config lint gitleaks ci doctor rabbit-definitions \
 	check-keycloak-repo check-gateway-repo check-tenant-admin-repo check-web-repo up up-obs up-apps down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \
@@ -118,6 +126,14 @@ else
 	$(COMPOSE_APPS) pull tenant-admin
 endif
 endif
+ifneq ($(WITH_OCR),)
+ifeq ($(strip $(OCR_IMAGE)),)
+	cd "$(CLINGROVE_OCR_DIR)" && ./gradlew -q bootJar
+	$(COMPOSE_APPS) build clingrove-ocr
+else
+	$(COMPOSE_APPS) pull clingrove-ocr
+endif
+endif
 ifneq ($(strip $(WEB_BUILD)),)
 	$(COMPOSE_APPS) build $(strip $(WEB_BUILD))
 endif
@@ -153,6 +169,7 @@ up-ide: ## IDE mode: IDE="tenant-admin ..." and the web apps run in your IDE, th
 		set -- $$(tr -d '\r' < $(IDE_TABLE) | awk -v s="$$s" '$$1 == s {print $$2, $$3}'); \
 		echo "  $$s  port $$1, management $$2  (settings: make ide-env s=$$s)"; \
 	done; \
+	if [ -n "$(strip $(IDE_HELPERS))" ]; then echo "  helpers in Docker for them: $(strip $(IDE_HELPERS))"; fi; \
 	echo "  web-clinic    clingrove-web: npm run start:clinic    (port 4200)"; \
 	echo "  web-platform  clingrove-web: npm run start:platform  (port 4201)"; \
 	echo "Back to everything in Docker: make up-apps"

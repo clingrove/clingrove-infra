@@ -51,7 +51,9 @@ Why: [Secrets: Changing a value](../secrets/changes.md#changing-a-value).
 
 ## Add a service
 
-For a new service key, e.g. `pharmacy`:
+The full job (service repo, database, extensions, RabbitMQ permissions, compose, gateway,
+IDE mode) is one checklist: [Services: Adding a business service](../services/new-service.md).
+The database and RabbitMQ part alone, for a new service key, e.g. `pharmacy`:
 
 1. Add `pharmacy` to `db/services.txt`.
 2. Add to `secrets.manifest`: `db_pharmacy_owner`, `db_pharmacy_app`,
@@ -59,8 +61,7 @@ For a new service key, e.g. `pharmacy`:
 3. `make init`
 4. `make db-bootstrap`: creates its database and three logins.
 5. `make up`, then `docker compose restart rabbitmq`: creates its RabbitMQ user.
-6. To run it in the stack too, add it to `compose.yml` following the 8 rules in
-   [Gateway: How a new app joins](../gateway/new-app.md).
+6. To run it in the stack too, follow the checklist above from its step 3.
 
 Why: [Database: Adding a service](../database/changes.md#adding-a-service-or-a-login),
 [Messaging: Adding a service](../messaging/changes.md#changing-a-password-or-adding-a-service).

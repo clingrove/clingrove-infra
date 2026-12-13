@@ -11,7 +11,10 @@ request served. You do it with [make](../make/README.md). Part of the
 | [From clone to running](README.md) (this page) | Install, clone, `make up-apps` step by step, one request, stop and start |
 | [After it's running](after.md) | Check it works, and what to run after a `git pull` |
 | [Services in your IDE](ide.md) | `make up-ide`: choose which services run in IntelliJ, with the web app in VS Code and the rest in Docker |
-| [A new service in IDE mode](ide-new-service.md) | The checklist to make a new business service run in IntelliJ with `make up-ide`, patient as the example |
+| [Run a service in IntelliJ](ide-run-service.md) | Step by step, from a fresh clone to a breakpoint, for any onboarded service; per-service notes (patient: OCR) |
+
+**Adding a new service** (onboarding it in every repo, IDE mode included) isn't about
+running: it's in [Services: Adding a business service](../services/new-service.md).
 
 ## On this page
 

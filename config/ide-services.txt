@@ -1,7 +1,9 @@
 # Services that can run in your IDE (make up-ide IDE="...", make ide-env s=...), CLG-148.
 # See docs/running/ide.md "The service table". Ports start at 8090/8091, +2 per service.
 # Optional non-secret extras for a service: config/ide/<service>.env (KEY=value lines).
+# helpers (optional): compose services, comma-separated, that make up-ide starts in Docker
+# while this service is in IDE=, e.g. a container only it calls.
 #
-# service       port   management   gateway setting
+# service       port   management   gateway setting    helpers
 tenant-admin    8090   8091         TENANT_ADMIN_URI
-patient         8092   8093         PATIENT_URI
+patient         8092   8093         PATIENT_URI        clingrove-ocr

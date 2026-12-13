@@ -63,7 +63,7 @@ You can type these too, but the main shortcuts already run them.
 | `logs-apps` | An app fails | Follows the logs of the `apps` services only (gateway, echo-stub, tenant-admin). |
 | `down-apps` | Restart only the apps | Stops and removes gateway, echo-stub and tenant-admin. Postgres, RabbitMQ and Keycloak keep running, so the next `up-apps` is faster. |
 | `psql` | Look at the database | Opens a SQL prompt in the postgres container as the `postgres` superuser. |
-| `db-bootstrap` | After adding a service to `db/services.txt` or a role to `db/extra-roles.txt` | Runs `db/bootstrap.sh` again on the running postgres. It creates any missing database or role and fixes their grants. Safe to repeat. (The bootstrap runs on its own only when the volume is empty.) |
+| `db-bootstrap` | After adding a service to `db/services.txt`, a role to `db/extra-roles.txt` or an extension to `db/extensions.txt` | Runs `db/bootstrap.sh` again on the running postgres. It creates any missing database, role or extension and fixes their grants. Safe to repeat. (The bootstrap runs on its own only when the volume is empty.) |
 | `loki-ready` | After `up-obs`, before you look at logs | Waits until Loki answers `/ready`. Loki has no healthcheck, so this checks it from a temporary container on the `internal` network. |
 | `test-db` | After changing `db/` | `tests/db-isolation.sh`: logs in as each service's database roles and checks they reach only their own database, with the right rights. |
 | `test-keycloak` | After changing Keycloak settings | `tests/keycloak-smoke.sh`: creates a test realm, restarts Keycloak and checks the realm is still there (Keycloak stores its data in postgres). |

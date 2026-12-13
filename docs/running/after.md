@@ -46,7 +46,7 @@ the matching shortcut:
 | What changed | Run |
 |---|---|
 | `secrets.manifest` (a new secret) | `make init`, then `make up` (or `make up-apps`) |
-| `db/services.txt` or `db/extra-roles.txt` | `make init`, `make db-bootstrap`, `make up`, then `docker compose restart rabbitmq` |
+| `db/services.txt`, `db/extra-roles.txt` or `db/extensions.txt` | `make init`, `make db-bootstrap`, `make up`, then `docker compose restart rabbitmq` |
 | `compose.yml` | `make up` (or `make up-apps`). Compose recreates only the containers that changed. |
 | A file in `config/` | `make down`, then `make up` (or `make up-obs`). A running container doesn't notice a changed config file. |
 | Realm files in `clingrove-keycloak` (after a pull there) | `make kc-apply` |

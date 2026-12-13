@@ -4,6 +4,9 @@ Every container in `compose.yml`, grouped by what it's for: its image, port, pro
 what it waits for, which files and secrets feed it, and which `make` shortcuts drive it.
 Part of the [clingrove-infra docs](../overview.md).
 
+**Adding a business service?** Follow [Adding a business service](new-service.md): the one
+checklist across all repos.
+
 **Contents**
 
 - [All services at a glance](#all-services-at-a-glance)
@@ -33,6 +36,8 @@ Every published port listens on `127.0.0.1` only.
 | `alloy` | Logs | `grafana/alloy:v1.22.0` | 12345 (debug page) | `observability` |
 | `grafana` | Logs | `grafana/grafana:13.3.2` | 3000 | `observability` |
 | `tenant-admin` | Business services | built from `../clingrove-tenant-admin`, or `TENANT_ADMIN_IMAGE` | none | `apps` |
+| `patient` | Business services | built from `../clingrove-patient`, or `PATIENT_IMAGE` | none | `apps` (not in `APPS_SERVICES`) |
+| `clingrove-ocr` | Business services (patient's helper) | built from `../clingrove-ocr`, or `OCR_IMAGE` | 8190 | `apps` |
 
 Profile "(none)" means `make up` starts it. See
 [Three profiles](../overview.md#three-profiles).
@@ -224,12 +229,16 @@ Collects every container's logs and shows them in Grafana. Off unless you run
 
 ## Business services
 
-The Clingrove services themselves. Only `tenant-admin` runs in compose so far; the
-others in `db/services.txt` will follow the same pattern.
+The Clingrove services themselves. `tenant-admin` starts with `make up-apps`; `patient`
+and its helper `clingrove-ocr` are in compose but not in `APPS_SERVICES` yet (`make up-ide
+IDE="patient"` starts OCR). The others in `db/services.txt` will follow the same pattern:
+[Adding a business service](new-service.md).
 
 | Service | Port | Waits for |
 |---|---|---|
 | `tenant-admin` | none: reached through the gateway | healthy postgres, rabbitmq and keycloak |
+| `patient` | none: reached through the gateway (`app.localhost`, `intake.localhost`) | healthy clingrove-ocr, postgres, rabbitmq and keycloak |
+| `clingrove-ocr` | `127.0.0.1:8190`, for patient in IntelliJ | healthy keycloak |
 
 - **Fed by:** built from `../clingrove-tenant-admin`, or the image in
   `TENANT_ADMIN_IMAGE`. Its database and RabbitMQ user come from `db/services.txt` and

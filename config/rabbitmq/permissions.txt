@@ -4,7 +4,9 @@
 # Each field is a RabbitMQ regex, written as-is (no JSON escaping, no spaces). A service
 # without a line here keeps the default ".*" ".*" ".*". Names: docs/messaging/basics.md §12.
 #
-# patient (LLD-PAT-90 §7.1.7): declares only its own patient.* queues; publishes to its
-# exchange clingrove.patient and moves failed messages to its own retry queues
-# (<queue>.retry.<wait>); consumes from clingrove.tenant-admin and its own queues.
-patient ^patient\..* ^(clingrove\.patient|patient\..*\.retry\..*)$ ^(clingrove\.tenant-admin|patient\..*)$
+# patient (LLD-PAT-90 §7.1.7), as RabbitMQ checks each operation (clingrove-platform-messaging):
+#   configure: declares its exchange clingrove.patient (as publisher) and its own patient.* queues;
+#   write:     publishes to clingrove.patient; binds its patient.* queues (queue.bind needs write on
+#              the queue); sends retries and DLQ messages through the default exchange (amq.default);
+#   read:      binds to and consumes from clingrove.tenant-admin, consumes its own queues.
+patient ^(clingrove\.patient|patient\..*)$ ^(clingrove\.patient|patient\..*|amq\.default)$ ^(clingrove\.tenant-admin|patient\..*)$
