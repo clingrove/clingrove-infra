@@ -151,7 +151,7 @@ postgres.
 
 ### More than one service in your IDE
 
-`IDE=` takes a list. Once patient (or any later service) is onboarded, start both:
+`IDE=` takes a list. tenant-admin and patient are both onboarded, so you can start both:
 
 ```
 make up-ide IDE="tenant-admin patient"
@@ -169,9 +169,9 @@ Then, for **each** service in the list:
 The services not in `IDE=` keep running in Docker. To change the list, stop the IDE
 services that leave it, and run `make up-ide` again with the new list.
 
-**Onboarded means** the service has its line in `config/ide-services.txt`. Today only
-tenant-admin has one; `make up-ide IDE="patient"` stops with "unknown service" and the
-list of valid names, before anything changes. To onboard a new service, follow
+**Onboarded means** the service has its line in `config/ide-services.txt`. Today
+tenant-admin and patient have one; any other name, e.g. `make up-ide IDE="billing"`, stops
+with "unknown service" and the list of valid names, before anything changes. To onboard a new service, follow
 [Adding a new service, e.g. patient](#adding-a-new-service-eg-patient).
 
 A service in `IDE=` that you haven't started in IntelliJ answers **503** through the
@@ -185,7 +185,7 @@ flowchart LR
   subgraph D["Docker"]
     GW["gateway"]
     TA["tenant-admin"]
-    PA["patient (later)"]
+    PA["patient"]
     WEB["web app"]
     CORE[("postgres · rabbitmq<br/>keycloak · mailpit")]
   end
@@ -208,9 +208,9 @@ or `postgres` (see [Networking: Docker basics](../networking/basics.md)).
 You name the services you want in your IDE with `IDE=`. Everything else stays in Docker:
 
 ```text
-make up-ide IDE="tenant-admin"            # today: tenant-admin in the IDE
-make up-ide IDE="patient"                 # later: only patient in the IDE
-make up-ide IDE="tenant-admin patient"    # later: both in the IDE
+make up-ide IDE="tenant-admin"            # tenant-admin in the IDE
+make up-ide IDE="patient"                 # only patient in the IDE
+make up-ide IDE="tenant-admin patient"    # both in the IDE
 make up-ide                               # no service in the IDE, only the web app
 ```
 
@@ -226,7 +226,9 @@ make up-ide                               # no service in the IDE, only the web 
 
 Each business service is in exactly one place: never both, never neither.
 
-For example, with `make up-ide IDE="tenant-admin"`, once patient exists:
+For example, with `make up-ide IDE="tenant-admin"` and patient's container started
+(patient isn't in `APPS_SERVICES` yet, see
+[A service in the table but not started anywhere](ide-new-service.md#a-service-in-the-table-but-not-started-anywhere)):
 
 ```mermaid
 flowchart LR
@@ -298,9 +300,10 @@ small file lists every service that can run in the IDE, `config/ide-services.txt
 ```text
 # service       port   management   gateway setting
 tenant-admin    8090   8091         TENANT_ADMIN_URI
+patient         8092   8093         PATIENT_URI
 ```
 
-Today it has one line. patient gets `patient 8092 8093 PATIENT_URI` when it exists.
+Today it has two lines: tenant-admin and patient.
 
 | Column | Meaning |
 |---|---|
@@ -327,7 +330,7 @@ With `IDE="tenant-admin"`:
 | Request | Goes to | Why |
 |---|---|---|
 | `…/api/v1/admin/**`, `…/api/v1/platform/**` | `http://host.docker.internal:8090` | tenant-admin is in `IDE=` |
-| `…/api/v1/patient/**` (later) | `http://patient:8080`, its container | patient isn't in `IDE=` |
+| `…/api/v1/patient/**` | `http://patient:8080`, its container | patient isn't in `IDE=` |
 | `app.localhost:8080/` | `http://host.docker.internal:4200` | The web app is always in the IDE |
 | `platform.localhost:8080/` | `http://host.docker.internal:4201` | Same |
 
@@ -575,7 +578,7 @@ gateway: nothing listens on that port. Start it, and the next request works.
 |---|---|
 | IDE mode | The gateway sends the web apps to `host.docker.internal:4200` and `:4201`, timeout 10m |
 | Web apps | No `web-clinic` or `web-platform` container exists |
-| Each service in `config/ide-services.txt` | In `IDE=`: the gateway has `http://host.docker.internal:<its port>` and no container exists. Not in `IDE=`: its container runs |
+| Each service in `config/ide-services.txt` | In `IDE=`: the gateway has `http://host.docker.internal:<its port>` and no container exists. Not in `IDE=`: its container runs. In neither `IDE=` nor `APPS_SERVICES` (patient today): `SKIP`, since nothing starts it |
 | `make ide-env` | Shows no secret value (only the secret's file name is reported if it does), prints the table's ports, and `CLINGROVE_SECRETS_DIR` exists |
 | Admin route | `app.localhost:8080/api/v1/admin/centers` answers 2xx, 401 or 403 when tenant-admin runs, 503 when it's in `IDE=` but not started |
 
@@ -654,7 +657,8 @@ Changes you made in IDE mode are in the image only after this `make up-apps`.
 
 ## Adding a new service, e.g. patient
 
-When patient exists, four steps make it work in IDE mode:
+patient is onboarded (its line is in `config/ide-services.txt`). These four steps are
+what made it work in IDE mode, and what any new service needs:
 
 1. **`compose.yml`:** add patient as an app, in the `apps` profile, like any new app
    (see [Gateway: How a new app joins](../gateway/new-app.md)).
@@ -667,6 +671,9 @@ When patient exists, four steps make it work in IDE mode:
    Its secrets come from `CLINGROVE_SECRETS_DIR`, like tenant-admin's.
 
 Then `make up-ide IDE="patient"` works.
+
+The full checklist, the patient example as it is now, the checks and the traps:
+[A new service in IDE mode](ide-new-service.md).
 
 ## Why the gateway stays in Docker
 

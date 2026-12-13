@@ -4,3 +4,4 @@
 #
 # service       port   management   gateway setting
 tenant-admin    8090   8091         TENANT_ADMIN_URI
+patient         8092   8093         PATIENT_URI

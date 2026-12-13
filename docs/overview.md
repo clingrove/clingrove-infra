@@ -207,7 +207,7 @@ Every folder starts at its `README.md`.
 | **Start here** | | |
 | `overview.md` | This page: the big picture, and the way to every other doc | Ready |
 | **Do it** | | |
-| [`running/`](running/README.md) | From clone to running, step by step; checking it works; after a `git pull`; services in your IDE (make up-ide) | Ready |
+| [`running/`](running/README.md) | From clone to running, step by step; checking it works; after a `git pull`; services in your IDE (make up-ide); a new service in IDE mode | Ready |
 | [`make/`](make/README.md) | What `make` is, the main shortcuts, and a reference of all 32 | Ready |
 | [`how-to/`](how-to/README.md) | Short recipes: find or change a password, add a service or a secret, reload the realm, follow a request | Ready |
 | **Understand** | | |

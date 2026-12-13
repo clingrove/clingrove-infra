@@ -246,7 +246,7 @@ test-apps: ## Gateway -> echo-stub smoke test with a doctor.a token (tests/apps-
 	@bash tests/apps-smoke.sh
 
 test-ide: ## IDE mode check: gateway wiring, no IDE/web containers, ide-env shows no secret, admin route (tests/ide-smoke.sh; needs make up-ide)
-	@bash tests/ide-smoke.sh
+	@APPS_SERVICES="$(APPS_SERVICES)" bash tests/ide-smoke.sh
 
 test-e3: ## E3 end-to-end test: 15 gateway/Keycloak checks (scripts/test-e3.sh; needs make up-apps)
 	@bash scripts/test-e3.sh

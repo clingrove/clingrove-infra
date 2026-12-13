@@ -40,3 +40,5 @@ the example; see [Services in your IDE](../running/ide.md#adding-a-new-service-e
 
 Then `make up-ide IDE="patient"`, `make ide-env s=patient` and `make test-ide` work
 for it, with no change to the `Makefile`.
+
+Step by step, with checks and traps: [A new service in IDE mode](../running/ide-new-service.md).

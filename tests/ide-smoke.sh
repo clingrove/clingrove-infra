@@ -4,7 +4,8 @@
 #   1. the gateway runs in IDE mode (web apps at host.docker.internal:4200/4201, timeout 10m);
 #   2. every service in config/ide-services.txt is either in your IDE (gateway setting
 #      http://host.docker.internal:<port from the table>, no container) or in Docker (its
-#      container address, container running); no web-clinic / web-platform container;
+#      container address, container running); a service in neither IDE= nor APPS_SERVICES
+#      is skipped, since make up-ide starts it nowhere; no web-clinic / web-platform container;
 #   3. make ide-env s=<service> shows no secret value (compared in memory; only the secret's
 #      file name is reported) and every path it prints exists;
 #   4. the admin route through the gateway answers: 2xx, 401 or 403 when tenant-admin runs,
@@ -24,6 +25,8 @@ APP_HOST="app.localhost:8080"
 ADMIN_PATH="/api/v1/admin/centers"
 TABLE="config/ide-services.txt"
 HOST_URI="http://host.docker.internal"
+# From the Makefile (same default as make up-apps); a table service outside it may have no container.
+APPS_SERVICES="${APPS_SERVICES:-gateway echo-stub tenant-admin web-clinic web-platform}"
 
 WORK_DIR="$(mktemp -d)"
 chmod 700 "$WORK_DIR"
@@ -80,6 +83,9 @@ while read -r name port mgmt setting _; do
       die "$name is in IDE= but a $name container exists; it must run in one place only (re-run make up-ide)"
     ide_services+=("$name")
     log "PASS $name in your IDE: gateway $setting=$uri, no container"
+  elif [[ " $APPS_SERVICES " != *" $name "* ]]; then
+    # Neither in IDE= nor in APPS_SERVICES: make up-ide starts it nowhere, nothing to check.
+    log "SKIP $name: not in IDE= and not in APPS_SERVICES ($APPS_SERVICES)"
   else
     running "$name" || die "$name is not in IDE= but its container isn't running (gateway $setting='$uri')"
     log "PASS $name in Docker: gateway $setting=$uri, container running"
