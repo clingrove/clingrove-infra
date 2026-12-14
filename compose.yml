@@ -1,5 +1,14 @@
 name: clingrove
 
+# Keycloak settings shared by every app service (merged with `<<: *keycloak-env`; LLD-PLT-03 §7).
+# KC_ISSUER_URI is the PUBLIC issuer: only compared with the token's iss, never called.
+# KC_JWK_SET_URI and KC_TOKEN_URI are the INTERNAL addresses the services call: inside Docker
+# 127.0.0.1:8180 is the container itself. See docs/identity/README.md.
+x-keycloak-env: &keycloak-env
+  KC_ISSUER_URI: http://127.0.0.1:8180/realms/clingrove
+  KC_JWK_SET_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs
+  KC_TOKEN_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/token
+
 networks:
   edge: {}
   internal: {}
@@ -359,9 +368,7 @@ services:
     restart: unless-stopped
     profiles: [apps]
     environment:
-      # iss in the tokens (public Keycloak address, A2); keys over the internal network.
-      KC_ISSUER_URI: http://127.0.0.1:8180/realms/clingrove
-      KC_JWK_SET_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs
+      <<: *keycloak-env
       KC_BASE_URL: http://keycloak:8080
       # One JDBC URL for all four logins (app, owner/Flyway, platform, registry); users
       # are fixed in the service config, passwords come from /run/secrets.
@@ -415,9 +422,7 @@ services:
       # Loopback only: for patient in IDE mode (make up-ide IDE="patient" starts this container).
       - "127.0.0.1:8190:8080"
     environment:
-      # Validates the caller's token (same Keycloak addresses as the other services).
-      KC_ISSUER_URI: http://127.0.0.1:8180/realms/clingrove
-      KC_JWK_SET_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs
+      <<: *keycloak-env
       TZ: UTC
     networks:
       - internal
@@ -442,11 +447,7 @@ services:
     restart: unless-stopped
     profiles: [apps]
     environment:
-      KC_ISSUER_URI: http://127.0.0.1:8180/realms/clingrove
-      KC_JWK_SET_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs
-      # Service token endpoint at the internal Keycloak address (http token-uri, LLD-PLT-03 §7):
-      # the public issuer 127.0.0.1:8180 is the container itself inside Docker.
-      KC_TOKEN_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/token
+      <<: *keycloak-env
       KC_BASE_URL: http://keycloak:8080
       # One JDBC URL for the app, owner (Flyway) and platform logins; passwords from
       # /run/secrets.
@@ -537,9 +538,7 @@ services:
     restart: unless-stopped
     profiles: [apps]
     environment:
-      # iss in the tokens (Keycloak's own address, A2); keys over the internal network.
-      KC_ISSUER_URI: http://127.0.0.1:8180/realms/clingrove
-      KC_JWK_SET_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs
+      <<: *keycloak-env
       # Platform host allow-list (CLG-125), dev value. The gateway is published on 127.0.0.1
       # only, but Docker Desktop hands host requests over from the bridge gateway (172.x.0.1,
       # subnet picked by Docker), so the default 127.0.0.1/32 would answer 404 to the host.
@@ -584,8 +583,7 @@ services:
     restart: unless-stopped
     profiles: [apps]
     environment:
-      KC_ISSUER_URI: http://127.0.0.1:8180/realms/clingrove
-      KC_JWK_SET_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs
+      <<: *keycloak-env
       TZ: UTC
     # No published ports.
     networks:

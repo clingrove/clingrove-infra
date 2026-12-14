@@ -21,6 +21,7 @@ New to Keycloak? Read [Basics](basics.md) first.
 - [What Keycloak does here](#what-keycloak-does-here)
 - [The keycloak container](#the-keycloak-container)
 - [What's in the realm](#whats-in-the-realm)
+- [Keycloak settings for services](#keycloak-settings-for-services)
 
 ## What Keycloak does here
 
@@ -70,3 +71,25 @@ the full details.
 **Roles**: what a person may do. `ORG_ADMIN`, `CENTER_ADMIN`, `DOCTOR`, `NURSE`,
 `RECEPTIONIST`, `BILLING_CLERK`, `LAB` and `SUPER_USER`. The gateway and services check
 them. A user with `MFA_REQUIRED` must also pass a one-time code (TOTP) when logging in.
+
+## Keycloak settings for services
+
+Every app service in `compose.yml` gets the same three Keycloak settings from one shared
+block, `x-keycloak-env`, merged into its `environment` with `<<: *keycloak-env`. No service
+lists them itself, so a new service can't miss one: add `<<: *keycloak-env` to its
+`environment` and it has all three. Design: LLD-PLT-03 §7.
+
+| Setting | Value in Docker | What the service does with it |
+|---|---|---|
+| `KC_ISSUER_URI` | `http://127.0.0.1:8180/realms/clingrove` (public) | **Compares** it with the token's `iss`. Never called. |
+| `KC_JWK_SET_URI` | `http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs` (internal) | **Calls** it to fetch Keycloak's signing keys. |
+| `KC_TOKEN_URI` | `http://keycloak:8080/realms/clingrove/protocol/openid-connect/token` (internal) | **Calls** it to get its own service token. |
+
+The issuer stays public because it must match the tokens exactly (see
+[One Keycloak, two addresses](../networking/README.md#one-keycloak-two-addresses)). The two
+called addresses are internal because inside a container `127.0.0.1:8180` is the container
+itself, not Keycloak.
+
+**In the IDE** the service runs on your machine, where the public issuer is reachable. Leave
+`KC_JWK_SET_URI` and `KC_TOKEN_URI` empty there: the service then finds both through the
+issuer's discovery document (`<issuer>/.well-known/openid-configuration`).
