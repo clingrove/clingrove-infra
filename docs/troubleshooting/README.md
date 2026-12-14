@@ -53,6 +53,7 @@ prints a fix for each. It changes nothing.
 | A service can't log in to the database after you changed a `db_*` secret | postgres still has the old password: the database setup runs on its own only on an empty volume | `make db-bootstrap`, then restart the service (`make down-apps`, `make up-apps`). See [Changing a login's password](../database/changes.md#changing-a-logins-password). |
 | A service can't log in to RabbitMQ after you changed an `mq_*` secret | RabbitMQ reads its users file only when it starts | `make up`, then `docker compose restart rabbitmq`, then restart the service |
 | Realm changes in `clingrove-keycloak` don't show up | The realm is loaded only by `kc-apply` | `make kc-apply` |
+| Scan ID says "The ID could not be read" for every photo | patient can't call clingrove-ocr: its service token or the OCR's token check fails, logged by patient as `clingrove-ocr read failed: <exception>` | `make ps`: `clingrove-ocr` must be `healthy`. `make logs s=patient` for the exception. Run patient on train 2026.1.8 or later and clingrove-ocr on 2026.1.7 or later, with `KC_TOKEN_URI` set on patient in `compose.yml` (rebuild both with `make up-apps`) |
 | Grafana shows no logs | The observability profile isn't running, or Loki isn't ready yet | `make up-obs`, then `make loki-ready` |
 | Something odd after a `git pull` | Something changed that `make` hasn't applied yet | See [After a `git pull`](../running/after.md#after-a-git-pull) |
 

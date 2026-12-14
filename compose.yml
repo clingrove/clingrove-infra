@@ -444,6 +444,9 @@ services:
     environment:
       KC_ISSUER_URI: http://127.0.0.1:8180/realms/clingrove
       KC_JWK_SET_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs
+      # Service token endpoint at the internal Keycloak address (http token-uri, LLD-PLT-03 §7):
+      # the public issuer 127.0.0.1:8180 is the container itself inside Docker.
+      KC_TOKEN_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/token
       KC_BASE_URL: http://keycloak:8080
       # One JDBC URL for the app, owner (Flyway) and platform logins; passwords from
       # /run/secrets.
