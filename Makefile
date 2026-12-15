@@ -46,7 +46,7 @@ IDE_DOCKER := $(filter-out web-clinic web-platform $(IDE),$(APPS_SERVICES)) $(fi
 
 .PHONY: help init check-secrets config lint gitleaks ci doctor rabbit-definitions \
 	check-keycloak-repo check-gateway-repo check-tenant-admin-repo check-web-repo up up-obs up-apps down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \
-	up-ide ide-env test-db test-keycloak test-keycloak-config test-mailpit test-apps test-ide test-e3 test
+	up-ide ide-env smoke-s2s test-db test-keycloak test-keycloak-config test-mailpit test-apps test-ide test-e3 test
 
 help: ## List targets (default)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -141,6 +141,7 @@ ifneq ($(strip $(WEB_PULL)),)
 	$(COMPOSE_APPS) pull $(strip $(WEB_PULL))
 endif
 	$(COMPOSE_APPS) up -d --no-build --wait $(APPS_SERVICES)
+	@echo "run make smoke-s2s to check service-to-service calls"
 
 # Stops and removes the containers of the services in IDE= and of the web apps (each service
 # runs in one place), then runs up-apps for the rest with the gateway pointed at
@@ -264,6 +265,9 @@ test-apps: ## Gateway -> echo-stub smoke test with a doctor.a token (tests/apps-
 
 test-ide: ## IDE mode check: gateway wiring, no IDE/web containers, ide-env shows no secret, admin route (tests/ide-smoke.sh; needs make up-ide)
 	@APPS_SERVICES="$(APPS_SERVICES)" bash tests/ide-smoke.sh
+
+smoke-s2s: ## Service-to-service check in Docker: patient's service token, its iss, clingrove-ocr accepts it (scripts/smoke-s2s.sh)
+	@bash scripts/smoke-s2s.sh
 
 test-e3: ## E3 end-to-end test: 15 gateway/Keycloak checks (scripts/test-e3.sh; needs make up-apps)
 	@bash scripts/test-e3.sh
