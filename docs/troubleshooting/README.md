@@ -12,6 +12,7 @@ prints a fix for each. It changes nothing.
 - [While `make up` runs](#while-make-up-runs)
 - [While `make up-apps` builds](#while-make-up-apps-builds)
 - [Once it's running](#once-its-running)
+- [`make smoke-s2s`: service-to-service calls](#make-smoke-s2s-service-to-service-calls)
 - [In IDE mode](#in-ide-mode)
 - [A service's first start](#a-services-first-start)
 - [Terminal problems on Windows](#terminal-problems-on-windows)
@@ -56,6 +57,21 @@ prints a fix for each. It changes nothing.
 | Scan ID says "The ID could not be read" for every photo | patient can't call clingrove-ocr: its service token or the OCR's token check fails, logged by patient as `clingrove-ocr read failed: <exception>` | `make ps`: `clingrove-ocr` must be `healthy`. `make logs s=patient` for the exception. Run patient on train 2026.1.8 or later and clingrove-ocr on 2026.1.7 or later, with `KC_TOKEN_URI` set on patient in `compose.yml` (rebuild both with `make up-apps`) |
 | Grafana shows no logs | The observability profile isn't running, or Loki isn't ready yet | `make up-obs`, then `make loki-ready` |
 | Something odd after a `git pull` | Something changed that `make` hasn't applied yet | See [After a `git pull`](../running/after.md#after-a-git-pull) |
+
+## `make smoke-s2s`: service-to-service calls
+
+`make smoke-s2s` does what patient does when it calls clingrove-ocr, from a throwaway curl
+container on the `internal` network: it gets a `clingrove-patient` service token, checks its
+issuer, and calls `POST http://clingrove-ocr:8080/read` with it. It stops at the first
+failing step. Needs `make up-apps` with `clingrove-ocr` in `APPS_SERVICES`.
+
+| You see | Cause | Fix |
+|---|---|---|
+| `clingrove-ocr is not running` | The OCR container isn't started | `make up-apps APPS_SERVICES="… clingrove-ocr"` |
+| `a. token-uri: cannot get service token` | Keycloak can't be reached at `KC_TOKEN_URI`, or it refuses the client: `KC_TOKEN_URI` is empty or uses `127.0.0.1:8180` (inside Docker that is the container itself), the realm isn't applied, or the secret in `secrets/kc_patient_client_secret` differs from Keycloak's | `KC_TOKEN_URI` in the `x-keycloak-env` block of `compose.yml` must be `http://keycloak:8080/…/token`. `make ps`: keycloak `healthy`. Then `make kc-apply` (loads the client and its secret) |
+| `b. issuer: token iss '…' != KC_ISSUER_URI '…'` | Keycloak signs tokens with another issuer than the services expect, so every service would reject them | `KC_HOSTNAME` of keycloak and `KC_ISSUER_URI` in `compose.yml` must name the same public address (`http://127.0.0.1:8180`); recreate keycloak and the apps with `make up-apps` |
+| `c. ocr rejects service tokens (jwk-set-uri / train)` | clingrove-ocr answers `401`: it can't fetch the keys from `KC_JWK_SET_URI`, or its train doesn't accept service tokens | `KC_JWK_SET_URI` in `compose.yml` must be `http://keycloak:8080/…/certs`. Run clingrove-ocr 2026.1.7 or later (`OCR_IMAGE`, or rebuild with `make up-apps`). `make logs s=clingrove-ocr` for the reason |
+| `c. clingrove-ocr unreachable` | Nothing answers on `clingrove-ocr:8080` in the `internal` network | `make ps`: `clingrove-ocr` must be `healthy` (it loads its models first, up to 2 minutes) |
 
 ## In IDE mode
 
