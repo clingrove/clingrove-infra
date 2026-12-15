@@ -207,8 +207,13 @@ down-apps: ## Stop profile 'apps' only (gateway, echo-stub, tenant-admin, web ap
 logs-apps: ## Follow logs of profile 'apps' services (gateway, echo-stub, tenant-admin, ...)
 	$(COMPOSE_APPS) logs -f $$({ $(COMPOSE_APPS) config --services; $(COMPOSE) config --services; } | sort | uniq -u)
 
-kc-apply: check-secrets check-keycloak-repo ## Apply the realm with keycloak-config-cli (idempotent; keycloak must be up)
+# After config-cli, apply-admin-permissions.sh (clingrove-keycloak) grants the tenant-admin
+# service account its Admin API rights (admin permissions v2), which config-cli cannot write.
+# The script reads the password from the file itself: it never appears in argv or output.
+kc-apply: check-secrets check-keycloak-repo ## Apply the realm with keycloak-config-cli, then tenant-admin's admin permissions (idempotent; keycloak must be up)
 	$(COMPOSE) run --rm keycloak-config
+	KC_URL=http://127.0.0.1:8180 CLINGROVE_KC_ADMIN_PASSWORD_FILE=secrets/kc_admin \
+		bash "$(CLINGROVE_KEYCLOAK_DIR)/scripts/apply-admin-permissions.sh"
 
 down: ## Stop the stack, all profiles included (volumes are kept)
 	$(COMPOSE_ALL) down
