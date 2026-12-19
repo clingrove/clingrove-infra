@@ -164,9 +164,10 @@ container). tenant-admin is reached only through the gateway:
 `postgres`, `rabbitmq` and `keycloak`, healthcheck `/actuator/health/readiness` on 8081.
 
 - Image: `${PATIENT_IMAGE:-clingrove-patient:dev}` (build context `CLINGROVE_PATIENT_DIR`,
-  default `../clingrove-patient`). The image does not exist yet, so `patient` is not in
-  `APPS_SERVICES` and `make up-apps` does not start it; `docker compose --profile apps config`
-  validates it.
+  default `../clingrove-patient`). `patient` is not in the default `APPS_SERVICES`. With
+  `make up-apps APPS_SERVICES="... patient clingrove-ocr"` the jar is built first
+  (`./gradlew -q bootJar` in `CLINGROVE_PATIENT_DIR`), then the image; with `PATIENT_IMAGE`
+  set it is pulled instead (CLG-237).
 - Environment: `DB_URL=jdbc:postgresql://postgres:5432/clingrove_patient`, `RABBITMQ_HOST`,
   `RABBITMQ_PORT`, `KC_*` as tenant-admin, `CLINGROVE_INTAKE_BASE_URL=http://intake.localhost:8080`.
 - Secrets (`make init`): `db_patient_app|owner|platform`, `mq_patient` (E2), and the
@@ -219,6 +220,36 @@ host). They listen on 8080 on `internal` only; the gateway serves them on `app.l
 - Without the web apps: `make up-apps APPS_SERVICES="gateway echo-stub tenant-admin"`.
 - Logs: `make logs s=web-clinic`; Alloy labels them `service=web-clinic` / `service=web-platform`.
 
+### Redeploy only some apps (CLG-237)
+
+After merging a fix in an app repo, rebuild and restart only that app; the rest of the
+stack keeps running:
+
+```bash
+make redeploy s="patient"                  # jar, image, up --wait for patient only
+make redeploy s="tenant-admin web-clinic"  # several at once
+make redeploy s="patient" PULL=1           # git pull --ff-only in its repo first
+```
+
+| Service | Repo (variable) | Jar |
+|---------|-----------------|-----|
+| `gateway` | `CLINGROVE_GATEWAY_DIR` | `./gradlew -q bootJar` |
+| `echo-stub` | `CLINGROVE_GATEWAY_DIR` | `./gradlew -q :dev:echo-stub:bootJar` |
+| `tenant-admin` | `CLINGROVE_TENANT_ADMIN_DIR` | `./gradlew -q bootJar` |
+| `patient` | `CLINGROVE_PATIENT_DIR` | `./gradlew -q bootJar` |
+| `clingrove-ocr` | `CLINGROVE_OCR_DIR` | `./gradlew -q bootJar` |
+| `web-clinic`, `web-platform` | `CLINGROVE_WEB_DIR` | none (the Dockerfile builds it) |
+
+- For each service: the jar, then `docker compose --profile apps build`. A service whose
+  image variable is set (`TENANT_ADMIN_IMAGE`, `PATIENT_IMAGE`, `OCR_IMAGE`,
+  `WEB_CLINIC_IMAGE`, `WEB_PLATFORM_IMAGE`) is pulled instead, with no jar and no repo needed.
+  Then `docker compose --profile apps up -d --no-build --wait <services>`.
+- Everything is checked before anything runs. Without `s`, with an unknown name, a stack
+  service (`postgres`, `keycloak`, ...; use `make up`) or a missing repo, it exits with an
+  error and changes nothing.
+- `PULL=1` refuses to run if one of the repos it builds from has uncommitted changes.
+- It doesn't run `make up`: the stack must already be running (`make up-apps` once).
+
 ### Windows without make
 
 From PowerShell or cmd in this folder, with the sibling repos cloned next to it. Secrets must
@@ -259,7 +290,8 @@ Published web images instead of a build: `$env:WEB_CLINIC_IMAGE="ghcr.io/clingro
 3. Keep `profiles: [apps]`, network `internal` only and no `ports:`; add a gateway route if
    it must be reachable from outside. Keep the `KC_ISSUER_URI` (public) /
    `KC_JWK_SET_URI` (internal) pair as in the example.
-4. Add it to `APPS_SERVICES` in the `Makefile` (and its build step to `up-apps`).
+4. Add it to `APPS_SERVICES` in the `Makefile` (and its build step to `up-apps`), and a
+   line to the service table of `redeploy` (`REDEPLOY_NAMES` and the `case`).
    `make logs-apps` picks up every `apps` service on its own.
 
 ## Credentials

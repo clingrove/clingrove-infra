@@ -27,11 +27,17 @@ CLINGROVE_OCR_DIR ?= ../clingrove-ocr
 export CLINGROVE_OCR_DIR
 OCR_IMAGE ?=
 export OCR_IMAGE
+# Sibling repo of patient (built unless PATIENT_IMAGE names a published image).
+CLINGROVE_PATIENT_DIR ?= ../clingrove-patient
+export CLINGROVE_PATIENT_DIR
+PATIENT_IMAGE ?=
+export PATIENT_IMAGE
 # Long-running services of profile 'apps'. Override to start fewer, e.g. CI e3-e2e:
 # make up-apps APPS_SERVICES="gateway echo-stub" (no tenant-admin or web repo/image needed).
 APPS_SERVICES ?= gateway echo-stub tenant-admin web-clinic web-platform
 WITH_TENANT_ADMIN := $(filter tenant-admin,$(APPS_SERVICES))
 WITH_OCR          := $(filter clingrove-ocr,$(APPS_SERVICES))
+WITH_PATIENT      := $(filter patient,$(APPS_SERVICES))
 # Web apps that are built from CLINGROVE_WEB_DIR / pulled from their *_IMAGE.
 WEB_BUILD := $(if $(WEB_CLINIC_IMAGE),,$(filter web-clinic,$(APPS_SERVICES))) $(if $(WEB_PLATFORM_IMAGE),,$(filter web-platform,$(APPS_SERVICES)))
 WEB_PULL  := $(if $(WEB_CLINIC_IMAGE),$(filter web-clinic,$(APPS_SERVICES))) $(if $(WEB_PLATFORM_IMAGE),$(filter web-platform,$(APPS_SERVICES)))
@@ -45,7 +51,7 @@ IDE_HELPERS := $(sort $(shell tr -d '\r' < $(IDE_TABLE) | awk -v ide=" $(IDE) " 
 IDE_DOCKER := $(filter-out web-clinic web-platform $(IDE),$(APPS_SERVICES)) $(filter-out $(APPS_SERVICES),$(IDE_HELPERS))
 
 .PHONY: help init check-secrets config lint gitleaks ci doctor rabbit-definitions \
-	check-keycloak-repo check-gateway-repo check-tenant-admin-repo check-web-repo up up-obs up-apps down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \
+	check-keycloak-repo check-gateway-repo check-tenant-admin-repo check-web-repo up up-obs up-apps redeploy down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \
 	up-ide ide-env smoke-s2s test-db test-keycloak test-keycloak-config test-mailpit test-apps test-ide test-e3 test
 
 help: ## List targets (default)
@@ -134,6 +140,14 @@ else
 	$(COMPOSE_APPS) pull clingrove-ocr
 endif
 endif
+ifneq ($(WITH_PATIENT),)
+ifeq ($(strip $(PATIENT_IMAGE)),)
+	cd "$(CLINGROVE_PATIENT_DIR)" && ./gradlew -q bootJar
+	$(COMPOSE_APPS) build patient
+else
+	$(COMPOSE_APPS) pull patient
+endif
+endif
 ifneq ($(strip $(WEB_BUILD)),)
 	$(COMPOSE_APPS) build $(strip $(WEB_BUILD))
 endif
@@ -142,6 +156,72 @@ ifneq ($(strip $(WEB_PULL)),)
 endif
 	$(COMPOSE_APPS) up -d --no-build --wait $(APPS_SERVICES)
 	@echo "run make smoke-s2s to check service-to-service calls"
+
+# Rebuilds and restarts only the apps in s= (e.g. after merging a fix): the jar (Gradle
+# services, unless their *_IMAGE is set), then the image (built, or pulled when *_IMAGE is
+# set), then up --no-build --wait for those services only. Everything is checked before
+# anything runs: no s, an unknown name, a stack service or a missing repo exits 1 with
+# nothing changed. PULL=1 first runs git pull --ff-only in the repos it builds from, and
+# refuses if one of them has uncommitted changes.
+# Table: service -> repo, Gradle task ('-' = no jar, the Dockerfile builds it), image var.
+REDEPLOY_NAMES := gateway echo-stub tenant-admin patient clingrove-ocr web-clinic web-platform
+REDEPLOY_STACK := postgres rabbitmq keycloak keycloak-config mailpit loki alloy grafana
+redeploy: ## Rebuild and restart only the named apps, s="patient tenant-admin" (PULL=1: git pull --ff-only first)
+	@if [ -z "$(strip $(s))" ]; then \
+		echo 'usage: make redeploy s="<service> ..." [PULL=1]' >&2; \
+		echo "services: $(REDEPLOY_NAMES)" >&2; \
+		exit 1; \
+	fi; \
+	jars=""; build=""; pull=""; repos=""; \
+	for svc in $(s); do \
+		case "$$svc" in \
+		gateway)       dir="$(CLINGROVE_GATEWAY_DIR)";      task=bootJar;                img="";; \
+		echo-stub)     dir="$(CLINGROVE_GATEWAY_DIR)";      task=:dev:echo-stub:bootJar; img="";; \
+		tenant-admin)  dir="$(CLINGROVE_TENANT_ADMIN_DIR)"; task=bootJar;                img="$(TENANT_ADMIN_IMAGE)";; \
+		patient)       dir="$(CLINGROVE_PATIENT_DIR)";      task=bootJar;                img="$(PATIENT_IMAGE)";; \
+		clingrove-ocr) dir="$(CLINGROVE_OCR_DIR)";          task=bootJar;                img="$(OCR_IMAGE)";; \
+		web-clinic)    dir="$(CLINGROVE_WEB_DIR)";          task=-;                      img="$(WEB_CLINIC_IMAGE)";; \
+		web-platform)  dir="$(CLINGROVE_WEB_DIR)";          task=-;                      img="$(WEB_PLATFORM_IMAGE)";; \
+		*) \
+			case " $(REDEPLOY_STACK) " in \
+			*" $$svc "*) echo "$$svc is a stack service, not an app; restart it with make up (nothing changed)" >&2;; \
+			*) echo "unknown service: $$svc (nothing changed)" >&2;; \
+			esac; \
+			echo "services: $(REDEPLOY_NAMES)" >&2; \
+			exit 1;; \
+		esac; \
+		if [ -n "$$img" ]; then pull="$$pull $$svc"; continue; fi; \
+		if [ "$$task" = "-" ]; then need="$$dir/Dockerfile"; else need="$$dir/gradlew"; fi; \
+		if [ ! -f "$$need" ]; then \
+			echo "repo for $$svc not found: $$need is missing (nothing changed)" >&2; \
+			echo "clone it next to this repo, set its CLINGROVE_*_DIR, or set its *_IMAGE" >&2; \
+			exit 1; \
+		fi; \
+		build="$$build $$svc"; \
+		[ "$$task" = "-" ] || jars="$$jars $$dir|$$task"; \
+		case " $$repos " in *" $$dir "*) ;; *) repos="$$repos $$dir";; esac; \
+	done; \
+	if [ "$(PULL)" = "1" ]; then \
+		for dir in $$repos; do \
+			if [ -n "$$(git -C "$$dir" status --porcelain)" ]; then \
+				echo "$$dir has uncommitted changes; commit or stash them, or run without PULL=1 (nothing changed)" >&2; \
+				exit 1; \
+			fi; \
+		done; \
+		for dir in $$repos; do \
+			echo "git -C $$dir pull --ff-only"; \
+			git -C "$$dir" pull --ff-only || exit $$?; \
+		done; \
+	fi; \
+	for j in $$jars; do \
+		dir="$${j%|*}"; task="$${j##*|}"; \
+		echo "cd $$dir && ./gradlew -q $$task"; \
+		(cd "$$dir" && ./gradlew -q $$task) || exit $$?; \
+	done; \
+	if [ -n "$$build" ]; then echo "$(COMPOSE_APPS) build$$build"; $(COMPOSE_APPS) build $$build || exit $$?; fi; \
+	if [ -n "$$pull" ]; then echo "$(COMPOSE_APPS) pull$$pull"; $(COMPOSE_APPS) pull $$pull || exit $$?; fi; \
+	echo "$(COMPOSE_APPS) up -d --no-build --wait $(strip $(s))"; \
+	$(COMPOSE_APPS) up -d --no-build --wait $(s)
 
 # Stops and removes the containers of the services in IDE= and of the web apps (each service
 # runs in one place), then runs up-apps for the rest with the gateway pointed at
