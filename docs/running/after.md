@@ -50,7 +50,7 @@ the matching shortcut:
 | `compose.yml` | `make up` (or `make up-apps`). Compose recreates only the containers that changed. |
 | A file in `config/` | `make down`, then `make up` (or `make up-obs`). A running container doesn't notice a changed config file. |
 | Realm files in `clingrove-keycloak` (after a pull there) | `make kc-apply` |
-| App code in `clingrove-api-gateway` or `clingrove-tenant-admin` | `make up-apps` |
+| App code in an app repo (e.g. a merged fix in `clingrove-patient`) | `make redeploy s="patient"`: rebuilds and restarts only the apps you name, the rest keeps running. Add `PULL=1` to `git pull --ff-only` the app repo first. Names: `gateway`, `echo-stub`, `tenant-admin`, `patient`, `clingrove-ocr`, `web-clinic`, `web-platform`. See the [README](../../README.md#redeploy-only-some-apps-clg-237). |
 | Not sure | `make init`, `make down`, `make up-apps`, then `make db-bootstrap`. This applies everything and keeps your data. |
 
 Why `db-bootstrap` and the RabbitMQ restart are separate: the database setup runs on its

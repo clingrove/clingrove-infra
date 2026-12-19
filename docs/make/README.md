@@ -98,6 +98,7 @@ the ones you'll use most:
 | `make up` | Starts postgres, rabbitmq, keycloak and mailpit, and loads the login realm |
 | `make up-obs` | Same as `up`, plus logging: Loki, Alloy and Grafana (`127.0.0.1:3000`) |
 | `make up-apps` | Same as `up`, then builds and starts gateway, echo-stub and tenant-admin (`127.0.0.1:8080`) |
+| `make redeploy s="<service> ..."` | Rebuilds and restarts only the apps you name, e.g. `make redeploy s="patient"` after merging a fix. `PULL=1` pulls their repo first. |
 | `make test` | Checks the running stack: database, Keycloak, realm, email |
 | `make test-e3` | End-to-end check through the gateway (after `up-apps`) |
 | `make ps` | Shows which containers are running and healthy |
