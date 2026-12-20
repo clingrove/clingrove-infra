@@ -7,7 +7,7 @@
 #   service   tenant-admin | patient | gateway | ocr | web | keycloak
 #   version   X.Y.Z (default 0.1.0); the tag is vX.Y.Z
 #   --dry-run run the checks (and the scan) only; create nothing
-#   --no-scan skip the local build and grype scan of Java services
+#   --no-scan skip the local build and grype scan (Java services and keycloak)
 #
 # Tools: gh (logged in; read:packages to verify images), git, docker, and grype for the scan.
 # The service repo is a sibling checkout (../clingrove-<name>), override with CLINGROVE_<NAME>_DIR
@@ -38,14 +38,14 @@ done
 tag="v$version"
 
 # kind: java = shared service-release.yml (one image, scanned); web = one image per app;
-# tag = no release workflow, the tag is the release (keycloak option A).
+# docker = own release.yml, one image per Dockerfile, scanned (keycloak: server and realm config).
 case "$service" in
   tenant-admin) repo=clingrove-tenant-admin; kind=java; dir="${CLINGROVE_TENANT_ADMIN_DIR:-}" ;;
   patient)      repo=clingrove-patient;      kind=java; dir="${CLINGROVE_PATIENT_DIR:-}" ;;
   gateway)      repo=clingrove-api-gateway;  kind=java; dir="${CLINGROVE_GATEWAY_DIR:-}" ;;
   ocr)          repo=clingrove-ocr;          kind=java; dir="${CLINGROVE_OCR_DIR:-}" ;;
   web)          repo=clingrove-web;          kind=web;  dir="${CLINGROVE_WEB_DIR:-}" ;;
-  keycloak)     repo=clingrove-keycloak;     kind=tag;  dir="${CLINGROVE_KEYCLOAK_DIR:-}" ;;
+  keycloak)     repo=clingrove-keycloak;     kind=docker; dir="${CLINGROVE_KEYCLOAK_DIR:-}" ;;
   *) echo "unknown service: $service" >&2; usage 1 ;;
 esac
 # A relative dir (as in the Makefile, ../clingrove-x) is relative to this repo.
@@ -54,9 +54,13 @@ gh_repo="$ORG/$repo"
 web_apps=(clinic platform intake)
 
 images=()
+dockerfiles=()   # kind docker: the Dockerfile of each image, same order as images
 case "$kind" in
   java) images=("ghcr.io/$ORG/$repo") ;;
   web)  for app in "${web_apps[@]}"; do images+=("ghcr.io/$ORG/clingrove-web-$app"); done ;;
+  docker)
+    images=("ghcr.io/$ORG/clingrove-keycloak" "ghcr.io/$ORG/clingrove-keycloak-config")
+    dockerfiles=("docker/keycloak/Dockerfile" "docker/keycloak-config/Dockerfile") ;;
 esac
 
 failed=0
@@ -102,18 +106,20 @@ fi
 # A missing file is a 404; gh then prints the error body, so drop the output.
 release_yml="$(gh api -H 'Accept: application/vnd.github.raw' \
                "repos/$gh_repo/contents/.github/workflows/release.yml?ref=$main_sha" 2>/dev/null)" || release_yml=""
-if [[ "$kind" == tag ]]; then
-  if [[ -n "$release_yml" ]]; then
-    fail "$repo now has a release.yml: add its images to this script before releasing"
-  else
-    ok "no release.yml: tag-only release (files mounted from a checkout of the tag)"
-  fi
-elif [[ -z "$release_yml" ]]; then
+if [[ -z "$release_yml" ]]; then
   fail "no .github/workflows/release.yml on main: a tag would build nothing"
 elif ! grep -q "v\*" <<<"$release_yml"; then
   fail "release.yml does not run on tags v*"
 else
   ok "release.yml runs on tags v*"
+fi
+
+if [[ "$kind" == docker && -n "$release_yml" ]]; then
+  for image in "${images[@]}"; do
+    name="${image##*/}"
+    if grep -Eq "image: $name\s*$" <<<"$release_yml"; then ok "release.yml builds $name"
+    else fail "release.yml does not build $name (update this script if the image was renamed)"; fi
+  done
 fi
 
 if [[ "$kind" == web && -n "$release_yml" ]]; then
@@ -139,7 +145,7 @@ fi
 (( failed == 0 )) || die "pre-checks failed; fix them and run again"
 
 # ---------------------------------------------------------------------------------------------
-if [[ "$kind" == java && $scan == 1 ]]; then
+if [[ ( "$kind" == java || "$kind" == docker ) && $scan == 1 ]]; then
   step "2. Build and scan main (${main_sha:0:7}) locally"
   command -v grype >/dev/null 2>&1 || die "grype not found: install it (https://github.com/anchore/grype) or use --no-scan"
   [[ -d "$dir/.git" ]] || die "no checkout at $dir (set CLINGROVE_*_DIR)"
@@ -147,14 +153,22 @@ if [[ "$kind" == java && $scan == 1 ]]; then
   work="$(mktemp -d)"
   trap 'git -C "$dir" worktree remove --force "$work" >/dev/null 2>&1 || true' EXIT
   git -C "$dir" worktree add --quiet --detach "$work" "$main_sha"
-  local_image="${images[0]}:$version-local"
-  ( cd "$work" && ./gradlew check bootJar -Pversion="$version" --no-daemon -q )
-  docker build --pull -q -t "$local_image" "$work" >/dev/null
-  ok "built $local_image"
-  # grype reads .grype.yaml (accepted findings) from the current directory, as in the release run.
-  ( cd "$work" && grype "$local_image" --fail-on critical -q ) \
-    || die "critical findings: bump the base image or add pinned .grype.yaml entries in a PR, then release"
-  ok "no critical findings"
+  if [[ "$kind" == java ]]; then
+    ( cd "$work" && ./gradlew check bootJar -Pversion="$version" --no-daemon -q )
+  fi
+  for i in "${!images[@]}"; do
+    local_image="${images[$i]}:$version-local"
+    if [[ "$kind" == docker ]]; then
+      docker build --pull -q -f "$work/${dockerfiles[$i]}" -t "$local_image" "$work" >/dev/null
+    else
+      docker build --pull -q -t "$local_image" "$work" >/dev/null
+    fi
+    ok "built $local_image"
+    # grype reads .grype.yaml (accepted findings) from the current directory, as in the release run.
+    ( cd "$work" && grype "$local_image" --fail-on critical -q ) \
+      || die "critical findings in $local_image: bump the base image or add pinned .grype.yaml entries in a PR, then release"
+    ok "no critical findings in $local_image"
+  done
 else
   step "2. Scan: skipped"
 fi
@@ -173,14 +187,6 @@ read -r -p "  Type $tag to create the release: " answer
 [[ "$answer" == "$tag" ]] || die "not confirmed; nothing was created"
 "${cmd[@]}"
 ok "released $tag"
-
-if [[ "$kind" == tag ]]; then
-  step "Report (paste into the task's Notes)"
-  echo "  tag:     $tag"
-  echo "  commit:  $main_sha"
-  echo "  on the VPS: git clone --branch $tag --depth 1 https://github.com/$gh_repo.git"
-  exit 0
-fi
 
 # ---------------------------------------------------------------------------------------------
 step "4. Watch the release run"

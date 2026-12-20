@@ -33,6 +33,8 @@ scripts/release/release.sh <service> [version] [--dry-run] [--no-scan]
 - **--dry-run:** checks only, nothing is created.
 - **--no-scan:** skip the local security scan (step 2). Use it when `grype` isn't installed.
 
+Note: keycloak `v0.1.0` is an old tag with no images; its first image release is `0.1.1`.
+
 | Service | Repo | What a release publishes |
 | --- | --- | --- |
 | `tenant-admin` | clingrove-tenant-admin | image `ghcr.io/clingrove/clingrove-tenant-admin:X.Y.Z` |
@@ -40,7 +42,7 @@ scripts/release/release.sh <service> [version] [--dry-run] [--no-scan]
 | `gateway` | clingrove-api-gateway | image `ghcr.io/clingrove/clingrove-api-gateway:X.Y.Z` |
 | `ocr` | clingrove-ocr | image `ghcr.io/clingrove/clingrove-ocr:X.Y.Z` |
 | `web` | clingrove-web | three images: `clingrove-web-clinic`, `clingrove-web-platform`, `clingrove-web-intake`, all `:X.Y.Z` |
-| `keycloak` | clingrove-keycloak | no image, only the tag. The VPS downloads the realm and theme files with `git clone --branch vX.Y.Z` |
+| `keycloak` | clingrove-keycloak | two images: `clingrove-keycloak` (server + login theme) and `clingrove-keycloak-config` (realm setup, `realm/base` only), both `:X.Y.Z` |
 
 ## Before you start (once)
 
@@ -65,10 +67,10 @@ Each line prints `ok` or `FAIL`. If any line fails, the script stops and creates
 | **The tag doesn't exist yet** | A version number is used once. `0.1.0` must always mean the same code. | Use the next version, e.g. `0.1.1`. |
 | **The repo has `.github/workflows/release.yml`, and it runs on tags `v*`** | That workflow builds and pushes the image when the tag is pushed. Without it, a tag builds nothing. | Add the workflow in a PR (as was done for the gateway, CLG-244). |
 | **web only: release.yml builds all three apps** | Otherwise one image would be missing. | Add the app to the `matrix` in release.yml (as in CLG-245). |
-| **keycloak only: there is no release.yml** | Keycloak is released as a tag only. If someone added an image build, this script doesn't know the image name yet. | Update this script first. |
+| **keycloak only: release.yml builds both images** | `clingrove-keycloak` and `clingrove-keycloak-config` must both be built. | If an image was renamed, update this script. |
 | **Java services only: the last clingrove-ocr release run is green** | tenant-admin, patient, gateway and ocr all use the same shared build workflow. If it is broken for OCR, it is broken for everyone. | Look at the OCR run and fix the shared workflow first. |
 
-### Step 2: Security scan (Java services, unless `--no-scan`)
+### Step 2: Security scan (Java services and keycloak, unless `--no-scan`)
 
 The image build on GitHub runs a security scan and **stops if it finds a critical vulnerability**.
 If that happens after the tag is pushed, the version number is used up with no image. So the script
@@ -76,7 +78,7 @@ runs the same scan on your machine first:
 
 1. It takes the exact commit that passed step 1, in a temporary folder. Your own checkout (branch,
    uncommitted changes) is not touched.
-2. Builds the jar (`./gradlew check bootJar`) and the Docker image.
+2. Builds the jar (`./gradlew check bootJar`, Java services only) and the Docker image(s).
 3. Scans the image with `grype`. Accepted findings listed in the repo's `.grype.yaml` are ignored,
    like on GitHub.
 
@@ -99,9 +101,6 @@ After you type `v0.1.0`, GitHub creates the tag on **that exact commit** (even i
 something meanwhile) and a Release page listing the PRs since the last version. Pushing the tag starts
 the repo's `release.yml` on GitHub.
 
-For **keycloak** the script stops here: the tag is the whole release. It prints the `git clone`
-command for the VPS.
-
 ### Step 4: Watch the build (real run only)
 
 The script finds the `release.yml` run for the tag and follows it until it ends (a few minutes; web
@@ -109,7 +108,7 @@ builds three images). If it fails, it prints the end of the error log and stops.
 
 ### Step 5: Check the images (real run only)
 
-For each image it asks GHCR for `image:X.Y.Z` and prints its digest (`sha256:...`, a fingerprint
+For each image (two for keycloak, three for web) it asks GHCR for `image:X.Y.Z` and prints its digest (`sha256:...`, a fingerprint
 of the exact image). At the end it prints a short report to paste into the Notion task's Notes:
 
 ```text
@@ -117,6 +116,31 @@ of the exact image). At the end it prints a short report to paste into the Notio
   run:     https://github.com/clingrove/clingrove-patient/actions/runs/...
   image:   ghcr.io/clingrove/clingrove-patient:0.1.0@sha256:...
 ```
+
+## Check that all images are ready: `check-images.sh`
+
+After releasing, check in one go that every service's images are in GHCR, so the VPS can pull them.
+It only reads; it creates nothing.
+
+```bash
+scripts/release/check-images.sh                              # latest release (or highest tag) of every repo
+scripts/release/check-images.sh tenant-admin=0.1.1 web=0.1.0 # these versions, the rest latest
+scripts/release/check-images.sh --env                        # also print lines for the infra .env
+```
+
+For each service it shows:
+
+- the release tag and the commit it points to;
+- whether that tag's release run on GitHub is green;
+- each image (`image:X.Y.Z`) and its digest (`sha256:...`).
+
+It ends with **READY** (exit code 0) or **NOT READY** (exit code 1, the `FAIL` lines say what is
+missing).
+
+`--env` prints lines like `PATIENT_IMAGE=ghcr.io/clingrove/clingrove-patient:0.1.1@sha256:...`
+for the variables the infra Makefile already knows (`TENANT_ADMIN_IMAGE`, `PATIENT_IMAGE`,
+`OCR_IMAGE`, `WEB_CLINIC_IMAGE`, `WEB_PLATFORM_IMAGE`). The gateway and web-intake images have
+no variable yet; they are printed as comments.
 
 ## What the script never does
 
@@ -143,6 +167,6 @@ scripts/release/release.sh patient 0.1.0
 # A release build failed for 0.1.0: fix it in a PR, then
 scripts/release/release.sh patient 0.1.1
 
-# Keycloak: only a tag
-scripts/release/release.sh keycloak 0.1.0
+# Keycloak: two images (v0.1.0 is an old tag without images)
+scripts/release/release.sh keycloak 0.1.1
 ```
