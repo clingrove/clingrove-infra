@@ -5,7 +5,13 @@
 #
 # Rules for this file: no build, depends_on, profiles, restart or container_name (Swarm
 # ignores or rejects them); restarts and memory come from deploy:. No published ports:
-# local ports come from stack/stack.local.yml (later task). Every secret is external.
+# local ports come from stack/stack.local.yml (local Swarm only, CLG-253). Every secret is
+# external.
+#
+# start_period: Swarm kills a container whose healthcheck fails after its start period and
+# starts a new one; compose only marks it unhealthy. The start periods of postgres (first
+# initdb plus bootstrap), keycloak, tenant-admin and patient (JVM start, schema creation and
+# Flyway on a first deploy) are long enough that a slow first start is not killed.
 # Relative paths are relative to this folder (stack/).
 version: "3.8"
 
@@ -27,52 +33,56 @@ networks:
     driver: overlay
     internal: true
 
+# The ${VAR:?message} messages in this file never contain a hyphen: docker stack deploy before
+# Docker 23 reads ${VAR:?a-b} as ${VAR...-default} and deploys the message as the value
+# (make stack-check fails on such a message).
+#
 # Swarm configs cannot be changed in place, so each name carries a hash of the file
 # content (scripts/stack/config-hashes.sh). A changed file gets a new config name and
 # docker stack deploy rolls the services that use it.
 configs:
   db_bootstrap:
-    name: clingrove_db_bootstrap_${CONFIG_HASH_DB_BOOTSTRAP:?run scripts/stack/config-hashes.sh}
+    name: clingrove_db_bootstrap_${CONFIG_HASH_DB_BOOTSTRAP:?load the config hashes (docs/production/stack.md)}
     file: ../db/bootstrap.sh
   db_services:
-    name: clingrove_db_services_${CONFIG_HASH_DB_SERVICES:?run scripts/stack/config-hashes.sh}
+    name: clingrove_db_services_${CONFIG_HASH_DB_SERVICES:?load the config hashes (docs/production/stack.md)}
     file: ../db/services.txt
   db_extensions:
-    name: clingrove_db_extensions_${CONFIG_HASH_DB_EXTENSIONS:?run scripts/stack/config-hashes.sh}
+    name: clingrove_db_extensions_${CONFIG_HASH_DB_EXTENSIONS:?load the config hashes (docs/production/stack.md)}
     file: ../db/extensions.txt
   db_extra_roles:
-    name: clingrove_db_extra_roles_${CONFIG_HASH_DB_EXTRA_ROLES:?run scripts/stack/config-hashes.sh}
+    name: clingrove_db_extra_roles_${CONFIG_HASH_DB_EXTRA_ROLES:?load the config hashes (docs/production/stack.md)}
     file: ../db/extra-roles.txt
   db_initdb:
-    name: clingrove_db_initdb_${CONFIG_HASH_DB_INITDB:?run scripts/stack/config-hashes.sh}
+    name: clingrove_db_initdb_${CONFIG_HASH_DB_INITDB:?load the config hashes (docs/production/stack.md)}
     file: ../db/initdb/10-bootstrap.sh
   rabbitmq_conf:
-    name: clingrove_rabbitmq_conf_${CONFIG_HASH_RABBITMQ_CONF:?run scripts/stack/config-hashes.sh}
+    name: clingrove_rabbitmq_conf_${CONFIG_HASH_RABBITMQ_CONF:?load the config hashes (docs/production/stack.md)}
     file: ../config/rabbitmq/rabbitmq.conf
   # Web runtime config per environment: run scripts/stack/render-web-config.sh <env> first
   # (generated/ is gitignored).
   web_clinic_config:
-    name: clingrove_web_clinic_config_${CONFIG_HASH_WEB_CLINIC_CONFIG:?run render-web-config.sh <env>, then config-hashes.sh}
+    name: clingrove_web_clinic_config_${CONFIG_HASH_WEB_CLINIC_CONFIG:?render the web config, then load the config hashes}
     file: ../generated/web/clinic.config.json
   web_platform_config:
-    name: clingrove_web_platform_config_${CONFIG_HASH_WEB_PLATFORM_CONFIG:?run render-web-config.sh <env>, then config-hashes.sh}
+    name: clingrove_web_platform_config_${CONFIG_HASH_WEB_PLATFORM_CONFIG:?render the web config, then load the config hashes}
     file: ../generated/web/platform.config.json
   # Observability (CLG-252): the same files compose.yml mounts. config.alloy serves both
   # stacks (it reads the compose project or the stack namespace).
   loki_config:
-    name: clingrove_loki_config_${CONFIG_HASH_LOKI_CONFIG:?run scripts/stack/config-hashes.sh}
+    name: clingrove_loki_config_${CONFIG_HASH_LOKI_CONFIG:?load the config hashes (docs/production/stack.md)}
     file: ../config/loki/loki.yaml
   alloy_config:
-    name: clingrove_alloy_config_${CONFIG_HASH_ALLOY_CONFIG:?run scripts/stack/config-hashes.sh}
+    name: clingrove_alloy_config_${CONFIG_HASH_ALLOY_CONFIG:?load the config hashes (docs/production/stack.md)}
     file: ../config/alloy/config.alloy
   grafana_datasource:
-    name: clingrove_grafana_datasource_${CONFIG_HASH_GRAFANA_DATASOURCE:?run scripts/stack/config-hashes.sh}
+    name: clingrove_grafana_datasource_${CONFIG_HASH_GRAFANA_DATASOURCE:?load the config hashes (docs/production/stack.md)}
     file: ../config/grafana/provisioning/datasources/loki.yaml
   grafana_dashboards:
-    name: clingrove_grafana_dashboards_${CONFIG_HASH_GRAFANA_DASHBOARDS:?run scripts/stack/config-hashes.sh}
+    name: clingrove_grafana_dashboards_${CONFIG_HASH_GRAFANA_DASHBOARDS:?load the config hashes (docs/production/stack.md)}
     file: ../config/grafana/provisioning/dashboards/clingrove.yaml
   grafana_dashboard_logs:
-    name: clingrove_grafana_dashboard_logs_${CONFIG_HASH_GRAFANA_DASHBOARD_LOGS:?run scripts/stack/config-hashes.sh}
+    name: clingrove_grafana_dashboard_logs_${CONFIG_HASH_GRAFANA_DASHBOARD_LOGS:?load the config hashes (docs/production/stack.md)}
     file: ../config/grafana/dashboards/logs-by-service.json
 
 # All secrets are created beforehand on a manager (docker secret create); this file never
@@ -170,13 +180,14 @@ secrets:
   grafana_admin:
     external: true
 
+# Every volume has its own clingrove_stack_* name, never a dev volume name (clingrove_pgdata,
+# clingrove_loki, ...), so a local Swarm never opens the dev database or shares data with the
+# dev stack on the same machine.
 volumes:
-  clingrove_pgdata:
-    name: clingrove_pgdata
-  clingrove_rabbitmq:
-    name: clingrove_rabbitmq
-  # Observability (CLG-252): own names, not the dev volumes (clingrove_loki, ...), so a local
-  # Swarm never shares data with the dev stack on the same machine.
+  clingrove_stack_pgdata:
+    name: clingrove_stack_pgdata
+  clingrove_stack_rabbitmq:
+    name: clingrove_stack_rabbitmq
   clingrove_stack_loki:
     name: clingrove_stack_loki
   clingrove_stack_alloy:
@@ -266,7 +277,7 @@ services:
       - db_reporting_platform
     volumes:
       # postgres 18+: PGDATA is /var/lib/postgresql/18/docker; mount the parent.
-      - clingrove_pgdata:/var/lib/postgresql
+      - clingrove_stack_pgdata:/var/lib/postgresql
     networks:
       - internal
     healthcheck:
@@ -275,7 +286,9 @@ services:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
       interval: 5s
       retries: 10
-      start_period: 10s
+      # Long: Swarm kills unhealthy containers (see the top of this file), and the first
+      # start runs initdb and the bootstrap.
+      start_period: 180s
     deploy:
       replicas: 1
       restart_policy:
@@ -302,7 +315,7 @@ services:
         target: /etc/rabbitmq/definitions.json
         mode: 0444
     volumes:
-      - clingrove_rabbitmq:/var/lib/rabbitmq
+      - clingrove_stack_rabbitmq:/var/lib/rabbitmq
     networks:
       - internal
     healthcheck:
@@ -357,7 +370,8 @@ services:
           grep -q UP <&3
       interval: 10s
       retries: 20
-      start_period: 30s
+      # Long: Swarm kills unhealthy containers; a first start creates the Keycloak schema.
+      start_period: 120s
     deploy:
       replicas: 1
       # No depends_on in Swarm: until postgres answers, Keycloak exits and is restarted.
@@ -443,7 +457,8 @@ services:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8081/actuator/health/readiness || exit 1"]
       interval: 10s
       retries: 12
-      start_period: 40s
+      # Long: Swarm kills unhealthy containers; a first start runs Flyway.
+      start_period: 120s
     deploy:
       replicas: 1
       # No depends_on in Swarm: until postgres, rabbitmq and keycloak answer, it exits and is
@@ -493,7 +508,8 @@ services:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8081/actuator/health/readiness || exit 1"]
       interval: 10s
       retries: 12
-      start_period: 40s
+      # Long: Swarm kills unhealthy containers; a first start runs Flyway.
+      start_period: 120s
     deploy:
       replicas: 1
       restart_policy:
@@ -521,8 +537,15 @@ services:
     networks:
       - internal
     healthcheck:
-      # Readiness is UP once the models are loaded.
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8081/actuator/health/readiness || exit 1"]
+      # Readiness is UP once the models are loaded. The released image has no curl or wget:
+      # the same check as the image's own HEALTHCHECK (python, HTTP 200 required).
+      test:
+        - "CMD"
+        - "python"
+        - "-c"
+        - >-
+          import urllib.request,sys; sys.exit(0 if urllib.request.urlopen(
+          'http://127.0.0.1:8081/actuator/health/readiness', timeout=3).status == 200 else 1)
       interval: 15s
       timeout: 3s
       retries: 3
@@ -676,8 +699,9 @@ services:
           memory: ${WEB_INTAKE_MEMORY_LIMIT:-128m}
 
   # --- Observability (CLG-252): Loki stores logs, Alloy collects them, Grafana shows them.
-  # Same images and settings as compose.yml. Internal network only, no ports: Grafana gets an
-  # address in a later task. docs/production/stack.md and docs/observability/.
+  # Same images and settings as compose.yml. Internal network only, no ports here: a local
+  # Swarm publishes Grafana on 3000 (stack/stack.local.yml). docs/production/stack.md and
+  # docs/observability/.
 
   loki:
     image: grafana/loki:3.7.11

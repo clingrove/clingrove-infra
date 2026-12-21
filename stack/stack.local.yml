@@ -1,0 +1,85 @@
+# Local Swarm only (CLG-253): merged over stack/stack.yml by make stack-up-local and checked
+# by make stack-check. Never deploy it to staging or production.
+#
+#   docker stack deploy -c stack/stack.yml -c stack/stack.local.yml clingrove
+#
+# Adds what a single-node Swarm on a laptop needs: published ports, attachable networks (the
+# smoke tests start throwaway containers on them) and Mailpit for Keycloak's emails.
+# Relative paths are relative to stack/ (the folder of the first file).
+version: "3.8"
+
+# The full network definitions again, not only attachable: an override file can replace a
+# network definition, and internal must stay internal: true (make stack-check checks the
+# merged result).
+networks:
+  edge:
+    driver: overlay
+    attachable: true
+  internal:
+    driver: overlay
+    internal: true
+    attachable: true
+
+# Ports: long form with mode: host, so each port is bound on the node by the task's own
+# container (no ingress routing mesh). Swarm cannot bind a published port to 127.0.0.1 (no
+# host_ip), so these ports are open on every interface of the laptop: use made-up data only
+# (docs/production/local-run.md). A port can only be published from a service that is on a
+# network without internal: true.
+services:
+  gateway:
+    ports:
+      - target: 8080
+        published: 8080
+        protocol: tcp
+        mode: host
+
+  keycloak:
+    # AUTH_URL in stack/env/local.env is http://127.0.0.1:8180.
+    ports:
+      - target: 8080
+        published: 8180
+        protocol: tcp
+        mode: host
+
+  grafana:
+    # Also on edge: internal has no route in or out, so a port cannot be published from it.
+    networks:
+      - edge
+      - internal
+    ports:
+      - target: 3000
+        published: 3000
+        protocol: tcp
+        mode: host
+
+  mailpit:
+    # Catches every email Keycloak sends (SMTP_HOST=mailpit, SMTP_PORT=1025 in
+    # stack/env/local.env). Same image and settings as compose.yml. Messages are kept in
+    # memory and lost on restart. SMTP 1025 is not published.
+    image: axllent/mailpit:v1.34.0
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+      TZ: UTC
+    # edge for the published web UI, internal for Keycloak's SMTP.
+    networks:
+      - edge
+      - internal
+    ports:
+      - target: 8025
+        published: 8025
+        protocol: tcp
+        mode: host
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      retries: 10
+      start_period: 10s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+      resources:
+        limits:
+          memory: 128m

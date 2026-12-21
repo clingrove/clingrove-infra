@@ -19,6 +19,14 @@ jobs:
       - name: Validate compose.yml
         run: docker compose config -q
 
+  stack-check:
+    name: stack-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Check the stack files (stack.yml, stack.local.yml)
+        run: make stack-check
+
   lint:
     name: lint
     runs-on: ubuntu-latest

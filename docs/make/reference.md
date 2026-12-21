@@ -11,14 +11,16 @@ Type `make` alone to print every shortcut with a one-line description.
 - [Main shortcuts](#main-shortcuts)
 - [Helper shortcuts](#helper-shortcuts)
 - [Occasional shortcuts](#occasional-shortcuts)
+- [Production stack on a local Swarm](#production-stack-on-a-local-swarm)
 - [Settings](#settings)
 - [Which shortcuts run which](#which-shortcuts-run-which)
 
-The `Makefile` has 35 shortcuts. They fall into three groups:
+The `Makefile` has 41 shortcuts. They fall into four groups:
 
 - **Main**: the ones you type day to day.
 - **Helpers**: checks and steps that the main shortcuts run for you. You rarely type them.
 - **Occasional**: for looking inside, fixing or testing a running stack.
+- **Local Swarm**: the production stack (`stack/stack.yml`) on a single-node Swarm on this laptop.
 
 ## Main shortcuts
 
@@ -35,7 +37,7 @@ The `Makefile` has 35 shortcuts. They fall into three groups:
 | `make test-e3` | After `up-apps` | End-to-end test (`scripts/test-e3.sh`): 15 checks of real logins through Keycloak and requests through the gateway. In IDE mode it stops at once with "run make up-apps first": check 12 needs the gateway's 10s timeout. |
 | `make down` | End of the day | Stops and removes all containers, every profile included. Data in the volumes is kept. |
 | `make reset` | To start again from empty databases | Like `down`, but also **deletes all volumes** (database, RabbitMQ, Loki, Grafana data). Asks you to type `yes` first. `secrets/` is kept. |
-| `make ci` | Before you push | Runs the same checks as CI: `init`, `config`, `lint`, `gitleaks`. Needs `yamllint`; `gitleaks` is skipped if it isn't installed. |
+| `make ci` | Before you push | Runs the same checks as CI: `init`, `config`, `lint`, `stack-check`, `gitleaks`. Needs `yamllint`; `gitleaks` is skipped if it isn't installed. |
 
 ## Helper shortcuts
 
@@ -49,6 +51,7 @@ You can type these too, but the main shortcuts already run them.
 | `check-tenant-admin-repo` | `up-apps` | Fails unless `../clingrove-tenant-admin` is there. Skipped when `TENANT_ADMIN_IMAGE` is set or tenant-admin isn't in `APPS_SERVICES`. |
 | `rabbit-definitions` | `up`, `up-obs` | Runs `scripts/render-rabbitmq-definitions.sh`. It writes `generated/rabbitmq-definitions.json`: the RabbitMQ users (one per service, from `db/services.txt`), their password hashes and permissions. RabbitMQ reads this file at every start. |
 | `kc-apply` | `up`, `up-obs` | Runs the one-shot `keycloak-config` container, which loads the realm files into Keycloak and exits. Then runs `scripts/apply-admin-permissions.sh` from `clingrove-keycloak`: it gives the tenant-admin service account its Keycloak Admin API rights (admin permissions v2, which config-cli can't set) and prints `apply-admin-permissions: PASS`, with `unchanged` for each part already in place. Without it, invites end `FAILED`. Safe to run again: only what changed is applied. Keycloak must already be running. |
+| `stack-check` | `ci` | `scripts/stack/check.sh`: checks `stack/stack.yml` alone and with `stack/stack.local.yml` (compose config, no published port in `stack.yml`, Docker socket only for alloy, Clingrove images pinned by digest, `internal` stays `internal: true`). Needs no secrets, daemon or running stack. |
 | `config` | `ci` | `docker compose config -q`: checks that `compose.yml` is valid. Prints nothing if it is. |
 | `lint` | `ci` | `yamllint` on `compose.yml`, `.github/` and `config/`: checks YAML style and syntax. |
 | `gitleaks` | `ci` | Scans the git history for passwords or keys committed by mistake. Skipped with a message if `gitleaks` isn't installed (CI still runs it). |
@@ -72,6 +75,22 @@ You can type these too, but the main shortcuts already run them.
 | `test-apps` | After `up-apps` | `tests/apps-smoke.sh`: gets a token for `doctor.a@dev.local`, calls the gateway, and checks echo-stub answers through it (and isn't reachable directly). |
 | `test-ide` | After `up-ide` | `tests/ide-smoke.sh`: checks IDE mode is wired as [Services in your IDE](../running/ide.md#checking-it-make-test-ide) says: the gateway's addresses come from `config/ide-services.txt`, no container for the IDE services or the web apps, a running container for the others (a service in neither `IDE=` nor `APPS_SERVICES` is skipped), `make ide-env` shows no secret value (it reports only the file name) and its paths exist, and the admin route answers (2xx, 401 or 403 when tenant-admin runs, 503 when it isn't started). Outside IDE mode it stops with "the stack is not in IDE mode". |
 
+## Production stack on a local Swarm
+
+The production stack with the released images on a single-node Docker Swarm on this laptop
+(CLG-253). The dev stack must be down. Details, addresses and the browser checklist:
+[Local Swarm run](../production/local-run.md). The published ports are open to your network:
+made-up data only.
+
+| Shortcut | When | What it does |
+|---|---|---|
+| `stack-check` | Before you push a change to `stack/` | See [Helper shortcuts](#helper-shortcuts). Also in `make ci` and CI. |
+| `stack-up-local` | To run the production stack locally | `scripts/stack/up-local.sh`: checks (dev stack down, ports 8080, 8180, 3000, 8025 free, secrets, local daemon, single node), pulls the images, starts a single-node Swarm if needed, creates the missing Docker secrets (label `clingrove.env=local`), deploys stack `clingrove` from `stack.yml` + `stack.local.yml`, waits up to 15 minutes, then applies tenant-admin's admin permissions. Safe to run again. |
+| `stack-smoke-local` | After `stack-up-local` | `scripts/stack/smoke-local.sh`: service token (`smoke-s2s.sh --stack`), HTML on the three hosts, `config.json`, CSP and no HSTS, 401 and 404 routes, logs in Loki through Grafana. PASS or FAIL per check. |
+| `stack-super-user-local` | After `stack-up-local`, once | `scripts/stack/create-super-user-local.sh`: creates `super.local@example.test` (SUPER_USER, no org_id, password from `secrets/kc_dev_user_password`). Changes nothing when it exists. |
+| `stack-down-local` | When you are done | Removes the stack and the Docker secrets with label `clingrove.env=local`. Keeps the volumes and the Swarm. |
+| `stack-reset-local` | To start the local stack from empty | **Destructive.** `stack-down-local`, then deletes the `clingrove_stack_*` volumes. Asks you to type `yes` (`RESET_CONFIRM=yes` skips it). |
+
 ## Settings
 
 Some shortcuts read a setting. To change it, add `NAME=value` after the command, e.g.
@@ -86,7 +105,8 @@ Some shortcuts read a setting. To change it, add `NAME=value` after the command,
 | `APPS_SERVICES` | `gateway echo-stub tenant-admin web-clinic web-platform` | You want to start fewer apps |
 | `IDE` | empty | `make up-ide`: the services that run in your IDE, names from `config/ide-services.txt`, e.g. `IDE="tenant-admin"` |
 | `s` | empty: all services | `make logs` should show one service only. Required by `make ide-env` |
-| `RESET_CONFIRM` | empty: ask | `yes` skips the question in `make reset` (used in CI) |
+| `RESET_CONFIRM` | empty: ask | `yes` skips the question in `make reset` and `make stack-reset-local` (used in CI) |
+| `STACK_WAIT_SECONDS` | `900` | `make stack-up-local` should wait longer or shorter for the services |
 | `CLINGROVE_ENV` | `dev` | Read by `compose.yml`: which realm files to load |
 | `COMPOSE` | `docker compose` | You need a different Compose command, e.g. another compose file: `COMPOSE="docker compose -f my-compose.yml --project-directory ."` |
 
@@ -115,5 +135,6 @@ Other chains:
 | `up-obs` | `rabbit-definitions`, `check-keycloak-repo` | starts the core stack plus Loki, Alloy, Grafana, then `kc-apply` |
 | `up-ide` | checks `IDE=`, removes the containers that move to your IDE | `up-apps` for the rest, with the gateway's IDE-mode settings |
 | `kc-apply` | `check-secrets`, `check-keycloak-repo` | runs the one-shot `keycloak-config` |
-| `ci` | `init`, `config`, `lint`, `gitleaks` | nothing else |
+| `ci` | `init`, `config`, `lint`, `stack-check`, `gitleaks` | nothing else |
+| `stack-reset-local` | asks `yes` | `stack-down-local`, then deletes the `clingrove_stack_*` volumes |
 | `test` | `test-db`, `test-keycloak`, `test-keycloak-config`, `test-mailpit` | nothing else |
