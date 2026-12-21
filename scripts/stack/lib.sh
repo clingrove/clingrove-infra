@@ -63,3 +63,102 @@ stack_secrets_problems() {
 STACK_FILE=stack/stack.yml
 STACK_LOCAL_FILE=stack/stack.local.yml
 STACK_NAME=clingrove
+
+# --- Swarm secrets (CLG-254, CLG-255) -----------------------------------------------------
+# Shared by create-secrets.sh and restore-secrets.sh. The caller defines log and die.
+
+# The file in every encrypted copy that states its environment (test, staging or production).
+# Not a secret name: those match [a-z0-9_]+.
+SECRETS_ENV_FILE=clingrove.env
+
+# secrets_server_names <manifest>: the Docker secrets of a server, one per line: every
+# manifest name not marked :dev, then rabbitmq_definitions. Fails if the manifest is invalid.
+secrets_server_names() {
+  local entries name kind scope
+  entries=$(secrets_manifest_list "$1") || return 1
+  while read -r name kind scope; do
+    if [ -n "$name" ] && [ "$scope" = all ]; then echo "$name"; fi
+  done <<<"$entries"
+  echo rabbitmq_definitions
+}
+
+# secrets_check_stack <stack file> <manifest>: stops unless every secret of the stack file is a
+# server name of the manifest (secrets_server_names).
+secrets_check_stack() {
+  local problems
+  problems=$(stack_secrets_problems "$1" "$2") || die "$2 is invalid"
+  [ -z "$problems" ] || die "$1 needs secrets this script cannot handle: $(echo "$problems" | paste -sd ';' -)"
+  [ -n "$(stack_secret_names "$1")" ] || die "no secrets found under secrets: in $1"
+}
+
+# secrets_check_tools <tool...>: stops if one is not installed.
+secrets_check_tools() {
+  local tool
+  for tool in "$@"; do
+    command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed (docs/production/secrets.md)"
+  done
+}
+
+secrets_dinfo() { docker info --format "$1" 2>/dev/null | tr -d '\r'; }
+
+# secrets_check_swarm_manager: stops unless Docker answers and this node is a Swarm manager.
+secrets_check_swarm_manager() {
+  docker info >/dev/null 2>&1 || die "Docker is not reachable"
+  [ "$(secrets_dinfo '{{.Swarm.LocalNodeState}}')" = active ] && [ "$(secrets_dinfo '{{.Swarm.ControlAvailable}}')" = true ] ||
+    die "this Docker is not a Swarm manager (docker info: Swarm, Is Manager)"
+}
+
+# secrets_split_existing <env> <name...>: sets the arrays SECRETS_PRESENT (Docker secrets that
+# exist) and SECRETS_MISSING, in the order given. Stops if one that exists has another or no
+# clingrove.env label.
+secrets_split_existing() {
+  local env_name=$1 name label
+  shift
+  local -A exists=()
+  local wrong=()
+  SECRETS_PRESENT=()
+  SECRETS_MISSING=()
+  while read -r name; do
+    if [ -n "$name" ]; then exists[$name]=1; fi
+  done < <(docker secret ls --format '{{.Name}}' | tr -d '\r')
+  for name in "$@"; do
+    if [ -n "${exists[$name]:-}" ]; then SECRETS_PRESENT+=("$name"); else SECRETS_MISSING+=("$name"); fi
+  done
+  if [ "${#SECRETS_PRESENT[@]}" -gt 0 ]; then
+    while read -r name label; do
+      [ -n "$name" ] || continue
+      [ "$label" != "<no value>" ] || label=
+      [ "$label" = "$env_name" ] || wrong+=("$name (${label:-no label})")
+    done < <(docker secret inspect --format '{{.Spec.Name}} {{index .Spec.Labels "clingrove.env"}}' "${SECRETS_PRESENT[@]}" | tr -d '\r')
+  fi
+  [ "${#wrong[@]}" -eq 0 ] ||
+    die "Docker secrets exist without the label clingrove.env=$env_name: $(printf '%s, ' "${wrong[@]}" | sed 's/, $//'); made for another environment or by hand (nothing created)"
+}
+
+# secrets_show_target <env>: logs the Docker context, the server name and the environment, and
+# sets SECRETS_SERVER.
+secrets_show_target() {
+  local context endpoint
+  context=$(docker context show 2>/dev/null | tr -d '\r' || echo default)
+  endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}' "$context" 2>/dev/null | tr -d '\r' || true)}
+  SECRETS_SERVER=$(secrets_dinfo '{{.Name}}')
+  log "Docker context: $context ($endpoint)"
+  log "server:         $SECRETS_SERVER"
+  log "environment:    $1 (label clingrove.env=$1)"
+}
+
+# secrets_confirm <env> <script name>: goes on only if the environment name is typed.
+secrets_confirm() {
+  local answer=
+  printf '%s: type the environment name (%s) to create them on %s: ' "$2" "$1" "$SECRETS_SERVER"
+  read -r answer || true
+  answer=${answer%$'\r'}
+  [ "$answer" = "$1" ] || die "you typed '$answer', not '$1' (nothing created)"
+}
+
+# secrets_work_dir: a new private folder (umask 077) on stdout, in /dev/shm (memory) when it
+# exists and is usable (Git Bash has one that is not), otherwise in ${TMPDIR:-/tmp}.
+secrets_work_dir() {
+  (umask 077 && { mktemp -d /dev/shm/clingrove-secrets.XXXXXX 2>/dev/null ||
+    mktemp -d "${TMPDIR:-/tmp}/clingrove-secrets.XXXXXX"; })
+}

@@ -18,8 +18,9 @@
 #    folder (umask 077, in /dev/shm when it exists, removed on every exit), renders
 #    rabbitmq_definitions from the new mq_* values, and writes
 #    <out>/clingrove-secrets-<env>-<UTC time>.age: a tar of every new value, one file per
-#    secret named exactly like it, encrypted to the recipient. Never overwrites a file; if
-#    this fails, nothing is created.
+#    secret named exactly like it, plus clingrove.env holding the environment name (read by
+#    scripts/stack/restore-secrets.sh), encrypted to the recipient. Never overwrites a file;
+#    if this fails, nothing is created.
 # 5. docker secret create --label clingrove.env=<env> <name> - (value on stdin), per secret.
 #    On a failure it stops, names the secrets already created and keeps the encrypted copy.
 # Values are never printed, never passed as arguments and never read from secrets/.
@@ -64,9 +65,7 @@ stack=${CLINGROVE_STACK_FILE:-$STACK_FILE}
 [ -f "$manifest" ] || die "$manifest not found"
 [ -f "$stack" ] || die "$stack not found"
 
-problems=$(stack_secrets_problems "$stack" "$manifest") || die "$manifest is invalid"
-[ -z "$problems" ] || die "$stack needs secrets this script cannot create: $(echo "$problems" | paste -sd ';' -)"
-[ -n "$(stack_secret_names "$stack")" ] || die "no secrets found under secrets: in $stack"
+secrets_check_stack "$stack" "$manifest"
 
 names=()
 declare -A kind_of=()
@@ -91,39 +90,15 @@ case "$(lower "$out_abs")/" in
 esac
 [ -w "$out_abs" ] || die "--out $out is not writable"
 
-for tool in age openssl tar docker; do
-  command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed (docs/production/secrets.md)"
-done
+secrets_check_tools age openssl tar docker
 printf 'check' | age -r "$recipient" >/dev/null 2>&1 || die "age does not accept the recipient $recipient"
-
-dinfo() { docker info --format "$1" 2>/dev/null | tr -d '\r'; }
-docker info >/dev/null 2>&1 || die "Docker is not reachable"
-[ "$(dinfo '{{.Swarm.LocalNodeState}}')" = active ] && [ "$(dinfo '{{.Swarm.ControlAvailable}}')" = true ] ||
-  die "this Docker is not a Swarm manager (docker info: Swarm, Is Manager)"
+secrets_check_swarm_manager
 
 # --- 2. Existing secrets ------------------------------------------------------------------
 
-declare -A exists=()
-while read -r name; do
-  [ -n "$name" ] && exists[$name]=1
-done < <(docker secret ls --format '{{.Name}}' | tr -d '\r')
-
-present=()
-missing=()
-for name in "${names[@]}"; do
-  if [ -n "${exists[$name]:-}" ]; then present+=("$name"); else missing+=("$name"); fi
-done
-
-wrong=()
-if [ "${#present[@]}" -gt 0 ]; then
-  while read -r name label; do
-    [ -n "$name" ] || continue
-    [ "$label" = "<no value>" ] && label=
-    [ "$label" = "$env_name" ] || wrong+=("$name (${label:-no label})")
-  done < <(docker secret inspect --format '{{.Spec.Name}} {{index .Spec.Labels "clingrove.env"}}' "${present[@]}" | tr -d '\r')
-fi
-[ "${#wrong[@]}" -eq 0 ] ||
-  die "Docker secrets exist without the label clingrove.env=$env_name: $(printf '%s, ' "${wrong[@]}" | sed 's/, $//'); made for another environment or by hand (nothing created)"
+secrets_split_existing "$env_name" "${names[@]}"
+present=("${SECRETS_PRESENT[@]}")
+missing=("${SECRETS_MISSING[@]}")
 
 if [ "${#missing[@]}" -eq 0 ]; then
   log "all ${#names[@]} Docker secrets exist with label clingrove.env=$env_name; nothing to do"
@@ -141,22 +116,13 @@ fi
 
 # --- 3. Confirm ---------------------------------------------------------------------------
 
-context=$(docker context show 2>/dev/null | tr -d '\r' || echo default)
-endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}' "$context" 2>/dev/null | tr -d '\r' || true)}
-server=$(dinfo '{{.Name}}')
-log "Docker context: $context ($endpoint)"
-log "server:         $server"
-log "environment:    $env_name (label clingrove.env=$env_name)"
+secrets_show_target "$env_name"
 log "to create (${#missing[@]} of ${#names[@]}): ${missing[*]}"
 if "$dry_run"; then
   log "dry run: nothing created"
   exit 0
 fi
-printf 'create-secrets: type the environment name (%s) to create them on %s: ' "$env_name" "$server"
-answer=
-read -r answer || true
-answer=${answer%$'\r'}
-[ "$answer" = "$env_name" ] || die "you typed '$answer', not '$env_name' (nothing created)"
+secrets_confirm "$env_name" create-secrets
 
 # --- 4. Values and encrypted copy ---------------------------------------------------------
 
@@ -177,9 +143,7 @@ umask 077
 work=
 trap '[ -z "$work" ] || rm -rf "$work"' EXIT
 trap 'echo >&2; abort "interrupted"' INT TERM
-# /dev/shm (memory) when it exists and is usable; Git Bash has one that is not.
-work=$(mktemp -d /dev/shm/clingrove-secrets.XXXXXX 2>/dev/null) ||
-  work=$(mktemp -d "${TMPDIR:-/tmp}/clingrove-secrets.XXXXXX")
+work=$(secrets_work_dir)
 mkdir "$work/values" "$work/rabbitmq"
 
 for name in "${missing[@]}"; do
@@ -191,11 +155,12 @@ if [[ " ${missing[*]} " == *" rabbitmq_definitions "* ]]; then
     abort "could not render rabbitmq_definitions"
   mv "$work/rabbitmq/rabbitmq-definitions.json" "$work/values/rabbitmq_definitions"
 fi
+printf '%s' "$env_name" >"$work/values/$SECRETS_ENV_FILE"
 
 target="$out_abs/clingrove-secrets-$env_name-$(date -u +%Y%m%dT%H%M%SZ).age"
 # Claim the name first (noclobber): an existing file is never touched.
 ( set -o noclobber; : >"$target" ) 2>/dev/null || abort "$target already exists; not overwritten"
-if ! tar -C "$work/values" --owner=0 --group=0 --numeric-owner --mode=0600 -cf - "${missing[@]}" |
+if ! tar -C "$work/values" --owner=0 --group=0 --numeric-owner --mode=0600 -cf - "$SECRETS_ENV_FILE" "${missing[@]}" |
     age -r "$recipient" >"$target" || [ ! -s "$target" ]; then
   rm -f "$target"
   abort "could not write the encrypted copy $target"
