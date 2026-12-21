@@ -15,9 +15,10 @@ jq() { command jq "$@" | tr -d '\r'; }
 stack_load_env() {
   local env_name=$1 joined
   joined="generated/stack-${env_name}.env"
-  scripts/stack/render-web-config.sh "$env_name" >/dev/null
+  # Called with bash: the scripts are not executable in git (mode 100644), as everywhere here.
+  bash scripts/stack/render-web-config.sh "$env_name" >/dev/null
   mkdir -p generated
-  scripts/stack/config-hashes.sh > generated/stack-config-hashes.env
+  bash scripts/stack/config-hashes.sh > generated/stack-config-hashes.env
   cat "stack/env/${env_name}.env" deploy/images.env generated/stack-config-hashes.env \
     | tr -d '\r' > "$joined"
   set -a
