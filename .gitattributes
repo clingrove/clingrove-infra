@@ -6,3 +6,8 @@ db/extra-roles.txt text eol=lf
 config/rabbitmq/rabbitmq.conf text eol=lf
 # Web runtime config templates (rendered by scripts/stack/render-web-config.sh into Swarm configs).
 stack/web/*.tmpl text eol=lf
+# Observability configs (CLG-252): Swarm configs in stack/stack.yml, hashed by
+# scripts/stack/config-hashes.sh.
+config/loki/* text eol=lf
+config/alloy/* text eol=lf
+config/grafana/** text eol=lf

@@ -19,6 +19,7 @@ New to logs and Grafana? Read [Basics](basics.md) first.
 - [The log pipeline](#the-log-pipeline)
 - [The three containers](#the-three-containers)
 - [Starting and stopping](#starting-and-stopping)
+- [In the Swarm stack](#in-the-swarm-stack)
 
 ## The log pipeline
 
@@ -46,7 +47,7 @@ flowchart LR
 ```
 
 1. **Alloy** asks Docker for the containers of project `clingrove` (all but itself) and
-   reads their log lines.
+   reads their log lines. See [How containers are recognised](#how-containers-are-recognised).
 2. It adds **labels**: which service, which container, `env=dev`, and the log level.
 3. Lines in JSON, the services' structured logs, are **parsed**: their level, correlation
    ID and organisation ID are picked out. Other lines, from postgres, RabbitMQ or
@@ -56,6 +57,22 @@ flowchart LR
 
 A new service needs nothing extra: Alloy picks up every container of the project, named
 by its compose service.
+
+### How containers are recognised
+
+The same `config/alloy/config.alloy` serves the dev stack (`compose.yml`) and the Swarm
+stack (`stack/stack.yml`). Alloy reads Docker's own labels on each container:
+
+| | Dev stack (compose) | Swarm stack |
+|---|---|---|
+| Kept when | `com.docker.compose.project` is `clingrove` | `com.docker.stack.namespace` is `clingrove` |
+| `service` label | `com.docker.compose.service`, e.g. `gateway` | `com.docker.swarm.service.name` without `clingrove_`: `clingrove_gateway` → `gateway` |
+| `container` label | Container name, e.g. `clingrove-gateway-1` | Task's container name, e.g. `clingrove_gateway.1.<task id>` (new on every restart or update) |
+| `env` label | `dev` (`CLINGROVE_ENV` is not set) | `CLINGROVE_ENV` of the stack: `local`, `staging` or `production` |
+
+Containers of any other project or stack are never read. Alloy's own logs are dropped in
+both stacks (by its `service` label, `alloy`). So the same queries and the dashboard work
+in both; only `env` and `container` differ.
 
 ## The three containers
 
@@ -93,3 +110,21 @@ them.
 
 Logs are collected only while Alloy runs. Start with `make up-obs` before the thing you
 want to look at, not after.
+
+## In the Swarm stack
+
+`stack/stack.yml` runs the same three images (CLG-252), on the `internal` network only,
+with no published port. Differences from the dev stack:
+
+- **Alloy runs on every node** (`mode: global`): each task reads the containers of its own
+  node through that node's Docker socket, read-only. Its UI listens on loopback inside the
+  container only.
+- **Settings are Swarm configs** made from the same files in `config/`, so they are LF only
+  (`.gitattributes`); a change gets a new config name and rolls the service.
+- **Volumes have their own names**: `clingrove_stack_loki`, `clingrove_stack_alloy`,
+  `clingrove_stack_grafana`.
+- **Grafana's admin password** comes from the Docker secret `grafana_admin`, read only on the
+  first start (empty volume). Grafana has no address yet.
+
+Details and open decisions (Loki storage, retention, a Docker socket proxy): [Production
+stack](../production/stack.md).
