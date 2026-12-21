@@ -1,8 +1,9 @@
 # Production stack (Docker Swarm)
 
 `stack/stack.yml` is the production stack file (HLD-001 §11), deployed with
-`docker stack deploy`. This first part (CLG-249) holds data and identity: postgres, rabbitmq,
-keycloak and keycloak-config. The apps, the gateway and the web apps come in later tasks.
+`docker stack deploy`. It holds data and identity (CLG-249: postgres, rabbitmq, keycloak,
+keycloak-config) and the services and gateway (CLG-250: tenant-admin, patient, clingrove-ocr,
+gateway). The web apps (web-clinic, web-platform, web-intake) come in the next task.
 `compose.yml` stays the dev stack and is not used by Swarm.
 
 ## Files
@@ -13,7 +14,7 @@ keycloak and keycloak-config. The apps, the gateway and the web apps come in lat
 | `stack/env/local.env` | Settings for a local Swarm: the dev stack's `*.localhost` host names, URLs and ports. Committed. |
 | `stack/env/staging.env.example` | Template for staging (`https://` placeholders). Copy to `stack/env/staging.env` (gitignored) and fill in. |
 | `stack/env/production.env.example` | Template for production, same as staging. Copy to `stack/env/production.env` (gitignored). |
-| `deploy/images.env` | Released Clingrove images pinned by digest (`scripts/release/pin-images.sh`). Gives `KEYCLOAK_IMAGE` and `KEYCLOAK_CONFIG_IMAGE`. |
+| `deploy/images.env` | Released Clingrove images pinned by digest (`scripts/release/pin-images.sh`). Gives `KEYCLOAK_IMAGE`, `KEYCLOAK_CONFIG_IMAGE`, `TENANT_ADMIN_IMAGE`, `PATIENT_IMAGE`, `OCR_IMAGE` and `GATEWAY_IMAGE`. |
 | `scripts/stack/config-hashes.sh` | Prints `CONFIG_HASH_*=<hash>` for every file used as a Swarm config (see [Config hashes](#config-hashes)). |
 | `stack/stack.local.yml` | Not created yet (later task): publishes the local ports 8080 and 8180. |
 
@@ -55,13 +56,16 @@ From `stack/env/<env>.env`:
 | Variable | Required | Used by | Meaning |
 |---|---|---|---|
 | `CLINGROVE_ENV` | yes | keycloak-config | `local`, `staging` or `production`. Never `dev`: the image has realm/base only, and any value other than `dev` imports base only. |
-| `APP_HOST` | not yet | later tasks (gateway, proxy) | Clinic app host name, no scheme. |
-| `PLATFORM_HOST` | not yet | later tasks | Platform app host name, no scheme. |
-| `INTAKE_HOST` | not yet | later tasks | Patient intake host name, no scheme. |
+| `APP_HOST` | yes | gateway | Clinic app host name, no scheme (`GATEWAY_HOST_APP`). |
+| `PLATFORM_HOST` | yes | gateway | Platform app host name, no scheme (`GATEWAY_HOST_PLATFORM`). |
+| `INTAKE_HOST` | yes | gateway | Patient intake host name, no scheme (`GATEWAY_HOST_INTAKE`). |
 | `APP_URL` | yes | keycloak-config | Full URL of the clinic app; realm redirect URIs (`CLINGROVE_WEB_BASE_URL`). |
 | `PLATFORM_URL` | yes | keycloak-config | Full URL of the platform app (`CLINGROVE_PLATFORM_BASE_URL`). |
-| `INTAKE_URL` | not yet | later tasks (patient) | Full URL of patient intake. |
-| `AUTH_URL` | yes | keycloak | Keycloak's public address, `KC_HOSTNAME`: the issuer of every token. |
+| `INTAKE_URL` | yes | patient | Full URL of patient intake (`CLINGROVE_INTAKE_BASE_URL`). |
+| `AUTH_URL` | yes | keycloak, tenant-admin, patient, clingrove-ocr, gateway | Keycloak's public address, `KC_HOSTNAME`: the issuer of every token. The services check it as `KC_ISSUER_URI=${AUTH_URL}/realms/clingrove`; the gateway also allows it in its Content-Security-Policy (`CSP_AUTH_ORIGIN`), without which browsers block login outside the laptop. |
+| `HSTS_ENABLED` | yes | gateway | `CLINGROVE_GATEWAY_HSTS_ENABLED`. `false` locally (no TLS), `true` in staging and production. |
+| `PLATFORM_ALLOWED_CIDRS` | yes, non-empty | gateway | Networks allowed on the platform host. Local: loopback plus Docker ranges. Staging/production: the real admin networks only, never Docker ranges (the example `192.0.2.0/24` is a placeholder). |
+| `PLATFORM_TRUSTED_PROXIES` | yes, non-empty | gateway | Proxies whose `X-Forwarded-For` the gateway trusts: only the proxy's own address. Local: `127.0.0.1/32` (no proxy yet). |
 | `SMTP_HOST` | yes | keycloak-config | Realm SMTP host (`KC_SMTP_HOST`). Placeholder until real SMTP is chosen (D-05). |
 | `SMTP_PORT` | yes | keycloak-config | `KC_SMTP_PORT`. |
 | `SMTP_FROM` | yes | keycloak-config | `KC_SMTP_FROM`. |
@@ -73,13 +77,21 @@ From `stack/env/<env>.env`:
 | `RABBITMQ_MEMORY_LIMIT` | no (`512m`) | rabbitmq | Memory limit. |
 | `KEYCLOAK_MEMORY_LIMIT` | no (`1g`) | keycloak | Memory limit. |
 | `KEYCLOAK_CONFIG_MEMORY_LIMIT` | no (`512m`) | keycloak-config | Memory limit. |
+| `TENANT_ADMIN_MEMORY_LIMIT` | no (`1g`) | tenant-admin | Memory limit. |
+| `PATIENT_MEMORY_LIMIT` | no (`1g`) | patient | Memory limit. |
+| `OCR_MEMORY_LIMIT` | no (`2g`) | clingrove-ocr | Memory limit. |
+| `GATEWAY_MEMORY_LIMIT` | no (`512m`) | gateway | Memory limit. |
 | `KC_CONFIG_WAIT_TIMEOUT` | no (`300s`) | keycloak-config | How long config-cli waits for Keycloak before it gives up. |
 
 Local values: `app.localhost`, `platform.localhost`, `intake.localhost`, URLs
 `http://<host>:8080` (as the dev gateway) and `AUTH_URL=http://127.0.0.1:8180` (as dev Keycloak).
 
-From `deploy/images.env`: `KEYCLOAK_IMAGE`, `KEYCLOAK_CONFIG_IMAGE` (required; the other image
-variables are for later tasks).
+From `deploy/images.env`: `KEYCLOAK_IMAGE`, `KEYCLOAK_CONFIG_IMAGE`, `TENANT_ADMIN_IMAGE`,
+`PATIENT_IMAGE`, `OCR_IMAGE`, `GATEWAY_IMAGE` (required; the `WEB_*_IMAGE` variables are for
+the next task).
+
+The gateway's rate-limit and upstream response-timeout variables are not set: the image
+defaults are the production values.
 
 From `scripts/stack/config-hashes.sh`: `CONFIG_HASH_DB_BOOTSTRAP`, `CONFIG_HASH_DB_SERVICES`,
 `CONFIG_HASH_DB_EXTENSIONS`, `CONFIG_HASH_DB_EXTRA_ROLES`, `CONFIG_HASH_DB_INITDB`,
@@ -93,6 +105,10 @@ From `scripts/stack/config-hashes.sh`: `CONFIG_HASH_DB_BOOTSTRAP`, `CONFIG_HASH_
 | rabbitmq | `rabbitmq:4.4.1-management` (as compose) | internal | 512m | any, 5s delay |
 | keycloak | `${KEYCLOAK_IMAGE}`, `start --optimized` | edge, internal | 1g | any, 10s delay |
 | keycloak-config | `${KEYCLOAK_CONFIG_IMAGE}` | internal | 512m | on-failure, 10s delay, max 3 attempts |
+| tenant-admin | `${TENANT_ADMIN_IMAGE}` | internal | 1g | any, 10s delay |
+| patient | `${PATIENT_IMAGE}` | internal | 1g | any, 10s delay |
+| clingrove-ocr | `${OCR_IMAGE}` | internal | 2g | any, 10s delay |
+| gateway | `${GATEWAY_IMAGE}` | edge, internal | 512m | any, 10s delay |
 
 - **postgres**: same command and volume (`clingrove_pgdata`) as compose. `db/bootstrap.sh` and
   its lists are configs at the compose paths (`/clingrove-db/...`,
@@ -115,14 +131,32 @@ From `scripts/stack/config-hashes.sh`: `CONFIG_HASH_DB_BOOTSTRAP`, `CONFIG_HASH_
   only when its service spec changes (a new image or setting); to force a run:
   `docker service update --force clingrove_keycloak-config`.
 
+- **tenant-admin, patient, clingrove-ocr, gateway**: one replica each; updates are
+  `stop-first` with `failure_action: rollback`. They share the Keycloak block of compose.yml
+  (`x-keycloak-env`): `KC_ISSUER_URI=${AUTH_URL}/realms/clingrove` (the public issuer, checked
+  on every token, never relaxed); `KC_JWK_SET_URI` and `KC_TOKEN_URI` call
+  `http://keycloak:8080` directly. No `depends_on`: a service that starts before postgres,
+  rabbitmq or Keycloak answer exits and is restarted.
+- **tenant-admin**: environment and secrets as compose.
+- **patient**: as compose, except `CLINGROVE_INTAKE_BASE_URL=${INTAKE_URL}`. OCR at
+  `http://clingrove-ocr:8080`.
+- **clingrove-ocr**: `read_only: true` and `/tmp` as a tmpfs volume, nothing else: ID card
+  images must never reach a disk. Not routed by the gateway; only patient calls it.
+- **gateway**: routes on `APP_HOST`, `PLATFORM_HOST` and `INTAKE_HOST`. Upstreams are fixed
+  (`http://tenant-admin:8080`, `http://patient:8080`, `http://web-clinic:8080`,
+  `http://web-platform:8080`, `http://web-intake:8080`), not overridable: the stack has no IDE
+  mode. The web services come in the next task; until then their routes answer with an
+  upstream error. The healthcheck that compose leaves to the image is written out
+  (`/actuator/health` on 8081, 15s interval, 60s start period).
+
 No Mailpit: SMTP comes from the env file. The compose healthchecks are kept.
 
 ## Networks
 
 | Network | Driver | Members | Notes |
 |---|---|---|---|
-| `edge` | overlay | keycloak | Side a proxy or the outside reaches. |
-| `internal` | overlay, `internal: true` | postgres, rabbitmq, keycloak, keycloak-config | No route out of the cluster. |
+| `edge` | overlay | keycloak, gateway | Side a proxy or the outside reaches. |
+| `internal` | overlay, `internal: true` | postgres, rabbitmq, keycloak, keycloak-config, tenant-admin, patient, clingrove-ocr, gateway | No route out of the cluster. |
 
 No port is published. `stack/stack.local.yml` (later task) adds 8080 and 8180 for a local Swarm.
 
@@ -140,11 +174,19 @@ line). The stack never creates them. Values: as in `secrets.manifest` / `make in
 | `db_tenant_admin_registry` | postgres | Extra role from `db/extra-roles.txt`. |
 | `rabbitmq_definitions` | rabbitmq | Rendered definitions JSON (users with password hashes, vhost, permissions). Create from `make rabbit-definitions` output, `generated/rabbitmq-definitions.json`, rendered from that environment's secrets. |
 | `kc_admin` | keycloak, keycloak-config | Bootstrap admin `kcadmin`. |
-| `kc_tenant_admin_client_secret` | keycloak-config | tenant-admin client secret. |
-| `kc_patient_client_secret` | keycloak-config | patient-service client secret. |
+| `db_tenant_admin_owner`, `_app`, `_platform`, `_registry` | also tenant-admin | Its database logins (owner runs Flyway). |
+| `db_patient_owner`, `_app`, `_platform` | also patient | Its database logins (owner runs Flyway). |
+| `kc_tenant_admin_client_secret` | keycloak-config, tenant-admin | tenant-admin client secret. |
+| `kc_patient_client_secret` | keycloak-config, patient | patient-service client secret (service token for clingrove-ocr). |
+| `mq_tenant_admin`, `mq_patient` | tenant-admin, patient | RabbitMQ passwords; must match the users in `rabbitmq_definitions`. |
+| `tenant_admin_field_key`, `tenant_admin_blind_key` | tenant-admin | Field encryption and blind-index keys. |
+| `patient_field_key`, `patient_blind_key` | patient | Field encryption and blind-index keys. |
+| `patient_intake_key`, `patient_intake_session_key`, `patient_captcha_key` | patient | Intake link, intake session and captcha keys. |
 
-Not used here: `kc_dev_user_password` (no dev users), `grafana_admin` and the app secrets
-(later tasks). When `db/services.txt` or `db/extra-roles.txt` gains a line, add the
+clingrove-ocr and the gateway use no secret. Each service has the same secret list as in
+compose.yml.
+
+Not used here: `kc_dev_user_password` (no dev users) and `grafana_admin`. When `db/services.txt` or `db/extra-roles.txt` gains a line, add the
 `db_*` secrets to both the top-level `secrets:` and the postgres service.
 
 ## Config hashes
@@ -184,3 +226,12 @@ config needs a line in the script and a `CONFIG_HASH_*` variable in `stack.yml`.
   it out (managed or VM-based primary and replica; the stack then drops the postgres service,
   and the bootstrap runs against the external server). Until then, a multi-node Swarm needs a
   placement constraint for postgres and rabbitmq so their volumes stay on one node.
+- **Rate limits behind a proxy.** The gateway's anonymous rate limit keys on the connection
+  address. Behind a proxy that is the proxy's address, so all anonymous visitors share one
+  limit. Needs a gateway change (key on the client address from trusted proxies) before
+  staging.
+- **tenant-admin cannot create logins yet.** It needs the admin permissions that
+  `clingrove-keycloak/scripts/apply-admin-permissions.sh` sets after keycloak-config has run.
+  The stack does not run that script yet.
+- **Migrations and replicas.** Flyway runs at service startup and each service has one
+  replica. HLD-001 §11 asks for a one-off migration task and two or more replicas per service.

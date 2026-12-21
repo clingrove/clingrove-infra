@@ -1,4 +1,5 @@
-# Production stack (Docker Swarm, HLD-001 §11): data and identity (CLG-249).
+# Production stack (Docker Swarm, HLD-001 §11): data and identity (CLG-249), services and
+# gateway (CLG-250).
 # compose.yml stays the dev stack. Deploy with docker stack deploy; how the variables are
 # loaded and how config hashes work: docs/production/stack.md.
 #
@@ -7,6 +8,15 @@
 # local ports come from stack/stack.local.yml (later task). Every secret is external.
 # Relative paths are relative to this folder (stack/).
 version: "3.8"
+
+# Keycloak settings shared by every app service (merged with `<<: *keycloak-env`), as in
+# compose.yml. KC_ISSUER_URI is the PUBLIC issuer, compared with every token's iss (never
+# relaxed, never called). KC_JWK_SET_URI and KC_TOKEN_URI are the internal addresses the
+# services call.
+x-keycloak-env: &keycloak-env
+  KC_ISSUER_URI: ${AUTH_URL:?AUTH_URL is not set (load stack/env/<env>.env)}/realms/clingrove
+  KC_JWK_SET_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/certs
+  KC_TOKEN_URI: http://keycloak:8080/realms/clingrove/protocol/openid-connect/token
 
 networks:
   # Ingress side: only services that a proxy or the outside must reach join edge.
@@ -111,6 +121,25 @@ secrets:
   kc_tenant_admin_client_secret:
     external: true
   kc_patient_client_secret:
+    external: true
+  # App services (CLG-250): RabbitMQ logins and data keys.
+  mq_tenant_admin:
+    external: true
+  mq_patient:
+    external: true
+  tenant_admin_field_key:
+    external: true
+  tenant_admin_blind_key:
+    external: true
+  patient_field_key:
+    external: true
+  patient_blind_key:
+    external: true
+  patient_intake_key:
+    external: true
+  patient_intake_session_key:
+    external: true
+  patient_captcha_key:
     external: true
 
 volumes:
@@ -349,3 +378,176 @@ services:
       resources:
         limits:
           memory: ${KEYCLOAK_CONFIG_MEMORY_LIMIT:-512m}
+
+  tenant-admin:
+    image: ${TENANT_ADMIN_IMAGE:?TENANT_ADMIN_IMAGE is not set (load deploy/images.env)}
+    environment:
+      <<: *keycloak-env
+      KC_BASE_URL: http://keycloak:8080
+      # One JDBC URL for all four logins (app, owner/Flyway, platform, registry); users are
+      # fixed in the service config, passwords come from /run/secrets.
+      DB_URL: jdbc:postgresql://postgres:5432/clingrove_tenant_admin
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      TZ: UTC
+    # Same list as compose.yml.
+    secrets:
+      - db_tenant_admin_app
+      - db_tenant_admin_owner
+      - db_tenant_admin_platform
+      - db_tenant_admin_registry
+      - mq_tenant_admin
+      - kc_tenant_admin_client_secret
+      - tenant_admin_field_key
+      - tenant_admin_blind_key
+    # The gateway reaches it at http://tenant-admin:8080.
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8081/actuator/health/readiness || exit 1"]
+      interval: 10s
+      retries: 12
+      start_period: 40s
+    deploy:
+      replicas: 1
+      # No depends_on in Swarm: until postgres, rabbitmq and keycloak answer, it exits and is
+      # restarted. Flyway runs at startup (see Open decisions in docs/production/stack.md).
+      restart_policy:
+        condition: any
+        delay: 10s
+      update_config:
+        order: stop-first
+        failure_action: rollback
+      resources:
+        limits:
+          memory: ${TENANT_ADMIN_MEMORY_LIMIT:-1g}
+
+  patient:
+    image: ${PATIENT_IMAGE:?PATIENT_IMAGE is not set (load deploy/images.env)}
+    environment:
+      <<: *keycloak-env
+      KC_BASE_URL: http://keycloak:8080
+      # One JDBC URL for the app, owner (Flyway) and platform logins; passwords from
+      # /run/secrets.
+      DB_URL: jdbc:postgresql://postgres:5432/clingrove_patient
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      # Public intake address (served by the gateway on INTAKE_HOST).
+      CLINGROVE_INTAKE_BASE_URL: ${INTAKE_URL:?INTAKE_URL is not set (load stack/env/<env>.env)}
+      # ID card OCR over the internal network.
+      CLINGROVE_PATIENT_OCR_BASE_URL: http://clingrove-ocr:8080
+      TZ: UTC
+    # Same list as compose.yml.
+    secrets:
+      - db_patient_app
+      - db_patient_owner
+      - db_patient_platform
+      - mq_patient
+      - patient_field_key
+      - patient_blind_key
+      - patient_intake_key
+      - patient_intake_session_key
+      - patient_captcha_key
+      # Client credentials of clingrove-patient: service token for clingrove-ocr /read.
+      - kc_patient_client_secret
+    # The gateway reaches it at http://patient:8080.
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8081/actuator/health/readiness || exit 1"]
+      interval: 10s
+      retries: 12
+      start_period: 40s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 10s
+      update_config:
+        order: stop-first
+        failure_action: rollback
+      resources:
+        limits:
+          memory: ${PATIENT_MEMORY_LIMIT:-1g}
+
+  clingrove-ocr:
+    # Reads ID card images for patient intake. Only patient calls it (not routed by the
+    # gateway). It never stores an image: uploads stay in memory, read-only root filesystem,
+    # only a tmpfs /tmp for the JVM. No other volume: ID images must never reach a disk.
+    image: ${OCR_IMAGE:?OCR_IMAGE is not set (load deploy/images.env)}
+    read_only: true
+    volumes:
+      - type: tmpfs
+        target: /tmp
+    environment:
+      <<: *keycloak-env
+      TZ: UTC
+    networks:
+      - internal
+    healthcheck:
+      # Readiness is UP once the models are loaded.
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8081/actuator/health/readiness || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 120s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 10s
+      update_config:
+        order: stop-first
+        failure_action: rollback
+      resources:
+        limits:
+          memory: ${OCR_MEMORY_LIMIT:-2g}
+
+  gateway:
+    # Single entry point for app and API (same origin, no CORS). Keycloak is not routed here.
+    image: ${GATEWAY_IMAGE:?GATEWAY_IMAGE is not set (load deploy/images.env)}
+    environment:
+      <<: *keycloak-env
+      # Host names it routes on (no scheme).
+      GATEWAY_HOST_APP: ${APP_HOST:?APP_HOST is not set (load stack/env/<env>.env)}
+      GATEWAY_HOST_PLATFORM: ${PLATFORM_HOST:?PLATFORM_HOST is not set (load stack/env/<env>.env)}
+      GATEWAY_HOST_INTAKE: ${INTAKE_HOST:?INTAKE_HOST is not set (load stack/env/<env>.env)}
+      # Upstreams: fixed service addresses, not overridable (no IDE mode in the stack). The
+      # web services come in the next task.
+      TENANT_ADMIN_URI: http://tenant-admin:8080
+      PATIENT_URI: http://patient:8080
+      WEB_CLINIC_URI: http://web-clinic:8080
+      WEB_PLATFORM_URI: http://web-platform:8080
+      WEB_INTAKE_URI: http://web-intake:8080
+      # Keycloak origin allowed by the Content-Security-Policy; without it browsers block
+      # login on any host but the laptop.
+      CSP_AUTH_ORIGIN: ${AUTH_URL:?AUTH_URL is not set (load stack/env/<env>.env)}
+      CLINGROVE_GATEWAY_HSTS_ENABLED: ${HSTS_ENABLED:?HSTS_ENABLED is not set (load stack/env/<env>.env)}
+      # Platform host allow-list and the proxies whose X-Forwarded-For is trusted. Required
+      # and non-empty: an empty list must never deploy.
+      PLATFORM_ALLOWED_CIDRS: ${PLATFORM_ALLOWED_CIDRS:?PLATFORM_ALLOWED_CIDRS is not set or empty (load stack/env/<env>.env)}
+      PLATFORM_TRUSTED_PROXIES: ${PLATFORM_TRUSTED_PROXIES:?PLATFORM_TRUSTED_PROXIES is not set or empty (load stack/env/<env>.env)}
+      # Rate limits and the upstream response timeout are not set: the image defaults are the
+      # production values.
+      TZ: UTC
+    networks:
+      - edge
+      - internal
+    healthcheck:
+      # compose.yml relies on the image's own check; written out here, with a start period.
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8081/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 60s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 10s
+      update_config:
+        order: stop-first
+        failure_action: rollback
+      resources:
+        limits:
+          memory: ${GATEWAY_MEMORY_LIMIT:-512m}
