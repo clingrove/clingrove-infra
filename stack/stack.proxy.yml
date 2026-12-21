@@ -1,0 +1,100 @@
+# Caddy reverse proxy with HTTPS for staging and production (CLG-257), merged over
+# stack/stack.yml. What it does and every variable: docs/production/proxy.md.
+#
+#   docker stack deploy -c stack/stack.yml -c stack/stack.proxy.yml clingrove
+#
+# Not for the local Swarm (stack/stack.local.yml publishes the gateway and Keycloak directly).
+# caddy is the only service that publishes ports, 80 and 443 (make stack-check).
+# Relative paths are relative to stack/ (the folder of the first file). As in stack.yml, no
+# ${VAR:?message} message contains a hyphen.
+version: "3.8"
+
+# The full network definitions again: an override file can replace a network definition, and
+# internal must stay internal: true (make stack-check checks the merged result).
+networks:
+  edge:
+    driver: overlay
+    # Fixed, so the gateway and Keycloak can trust the proxy by address. Swarm never changes an
+    # existing network: a new subnet needs docker stack rm first (docs/production/proxy.md).
+    ipam:
+      config:
+        - subnet: ${EDGE_SUBNET:?EDGE_SUBNET is not set or empty (load stack/env/<env>.env)}
+  internal:
+    driver: overlay
+    internal: true
+
+configs:
+  caddyfile:
+    name: clingrove_caddyfile_${CONFIG_HASH_CADDYFILE:?load the config hashes (docs/production/stack.md)}
+    file: ../config/caddy/Caddyfile
+
+volumes:
+  # Certificates and ACME account keys. Losing it means requesting every certificate again.
+  clingrove_stack_caddy:
+    name: clingrove_stack_caddy
+
+services:
+  caddy:
+    # Official image, exact version and digest (multi-arch index). Change both together.
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    environment:
+      APP_HOST: ${APP_HOST:?APP_HOST is not set (load stack/env/<env>.env)}
+      PLATFORM_HOST: ${PLATFORM_HOST:?PLATFORM_HOST is not set (load stack/env/<env>.env)}
+      INTAKE_HOST: ${INTAKE_HOST:?INTAKE_HOST is not set (load stack/env/<env>.env)}
+      # Must be the host of AUTH_URL (scripts/stack/render-web-config.sh checks it).
+      AUTH_HOST: ${AUTH_HOST:?AUTH_HOST is not set or empty (load stack/env/<env>.env)}
+      # internal, letsencrypt-staging or letsencrypt.
+      TLS_MODE: ${TLS_MODE:?TLS_MODE is not set or empty (load stack/env/<env>.env)}
+      # Required in every mode so that an empty value stops the deploy; internal ignores it.
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL is not set or empty (load stack/env/<env>.env)}
+      KEYCLOAK_ADMIN_CIDRS: ${KEYCLOAK_ADMIN_CIDRS:?KEYCLOAK_ADMIN_CIDRS is not set or empty (load stack/env/<env>.env)}
+      TZ: UTC
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+        mode: 0444
+    volumes:
+      - clingrove_stack_caddy:/data
+    # Never internal, no secrets, no Docker socket.
+    networks:
+      - edge
+    # mode: host keeps the visitor's address (the ingress routing mesh would replace it). TCP
+    # only: no HTTP/3.
+    ports:
+      - target: 80
+        published: 80
+        protocol: tcp
+        mode: host
+      - target: 443
+        published: 443
+        protocol: tcp
+        mode: host
+    healthcheck:
+      # Loopback only (config/caddy/Caddyfile). Says that Caddy runs, not that a certificate exists.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 10s
+      # stop-first: two tasks cannot hold ports 80 and 443 of one node.
+      update_config:
+        order: stop-first
+        failure_action: rollback
+      resources:
+        limits:
+          memory: ${CADDY_MEMORY_LIMIT:-128m}
+
+  gateway:
+    environment:
+      # Overrides PLATFORM_TRUSTED_PROXIES of the env file: always the subnet Caddy is on.
+      PLATFORM_TRUSTED_PROXIES: ${EDGE_SUBNET:?EDGE_SUBNET is not set or empty (load stack/env/<env>.env)}
+
+  keycloak:
+    environment:
+      # X-Forwarded-* only from the proxy; from any other address Keycloak ignores them.
+      KC_PROXY_TRUSTED_ADDRESSES: ${EDGE_SUBNET:?EDGE_SUBNET is not set or empty (load stack/env/<env>.env)}

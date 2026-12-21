@@ -368,7 +368,7 @@ secrets-test: ## Offline tests of scripts/stack/create-secrets.sh and the shared
 secrets-test-swarm: ## Swarm tests of create-secrets.sh with env test on this machine (needs age; removes only clingrove.env=test secrets)
 	@bash scripts/stack/test-create-secrets.sh --swarm
 
-stack-check: ## Check stack/stack.yml and stack/stack.local.yml (no secrets, daemon or running stack needed)
+stack-check: ## Check stack/stack.yml, stack.local.yml and stack.proxy.yml (no secrets, daemon or running stack needed)
 	@bash scripts/stack/check.sh
 
 stack-up-local: ## Start the production stack on a single-node Swarm on this machine (dev stack must be down)

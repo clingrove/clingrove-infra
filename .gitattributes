@@ -11,3 +11,5 @@ stack/web/*.tmpl text eol=lf
 config/loki/* text eol=lf
 config/alloy/* text eol=lf
 config/grafana/** text eol=lf
+# Reverse proxy (CLG-257): Swarm config in stack/stack.proxy.yml, hashed by the same script.
+config/caddy/* text eol=lf

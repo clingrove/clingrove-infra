@@ -62,6 +62,8 @@ stack_secrets_problems() {
 # The files of the local stack, as docker compose -f / docker stack deploy -c arguments.
 STACK_FILE=stack/stack.yml
 STACK_LOCAL_FILE=stack/stack.local.yml
+# Staging and production: Caddy in front (CLG-257). Used by check.sh only.
+STACK_PROXY_FILE=stack/stack.proxy.yml
 STACK_NAME=clingrove
 
 # --- Swarm secrets (CLG-254, CLG-255) -----------------------------------------------------
