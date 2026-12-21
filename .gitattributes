@@ -2,4 +2,5 @@
 *.sh text eol=lf
 db/services.txt text eol=lf
 db/extensions.txt text eol=lf
+db/extra-roles.txt text eol=lf
 config/rabbitmq/rabbitmq.conf text eol=lf

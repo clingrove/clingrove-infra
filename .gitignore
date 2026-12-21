@@ -6,6 +6,9 @@ generated/
 
 # Env / local overrides
 .env
+# Filled-in stack env files (real host names); only *.env.example and local.env are committed.
+stack/env/staging.env
+stack/env/production.env
 *.local
 compose.override.yml
 
