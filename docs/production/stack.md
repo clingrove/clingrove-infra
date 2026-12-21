@@ -3,7 +3,8 @@
 `stack/stack.yml` is the production stack file (HLD-001 §11), deployed with
 `docker stack deploy`. It holds data and identity (CLG-249: postgres, rabbitmq, keycloak,
 keycloak-config) and the services and gateway (CLG-250: tenant-admin, patient, clingrove-ocr,
-gateway) and the web apps (CLG-251: web-clinic, web-platform, web-intake).
+gateway), the web apps (CLG-251: web-clinic, web-platform, web-intake) and observability
+(CLG-252: loki, alloy, grafana).
 `compose.yml` stays the dev stack and is not used by Swarm.
 
 ## Files
@@ -61,7 +62,7 @@ From `stack/env/<env>.env`:
 
 | Variable | Required | Used by | Meaning |
 |---|---|---|---|
-| `CLINGROVE_ENV` | yes | keycloak-config | `local`, `staging` or `production`. Never `dev`: the image has realm/base only, and any value other than `dev` imports base only. |
+| `CLINGROVE_ENV` | yes | keycloak-config, alloy | `local`, `staging` or `production`. Never `dev`: the image has realm/base only, and any value other than `dev` imports base only. Alloy puts it on every log line as the `env` label. |
 | `APP_HOST` | yes | gateway | Clinic app host name, no scheme (`GATEWAY_HOST_APP`). |
 | `PLATFORM_HOST` | yes | gateway | Platform app host name, no scheme (`GATEWAY_HOST_PLATFORM`). |
 | `INTAKE_HOST` | yes | gateway | Patient intake host name, no scheme (`GATEWAY_HOST_INTAKE`). |
@@ -90,6 +91,9 @@ From `stack/env/<env>.env`:
 | `WEB_CLINIC_MEMORY_LIMIT` | no (`128m`) | web-clinic | Memory limit. |
 | `WEB_PLATFORM_MEMORY_LIMIT` | no (`128m`) | web-platform | Memory limit. |
 | `WEB_INTAKE_MEMORY_LIMIT` | no (`128m`) | web-intake | Memory limit. |
+| `LOKI_MEMORY_LIMIT` | no (`512m`) | loki | Memory limit. |
+| `ALLOY_MEMORY_LIMIT` | no (`256m`) | alloy | Memory limit, per node (one task on every node). |
+| `GRAFANA_MEMORY_LIMIT` | no (`512m`) | grafana | Memory limit. |
 | `KC_CONFIG_WAIT_TIMEOUT` | no (`300s`) | keycloak-config | How long config-cli waits for Keycloak before it gives up. |
 
 Local values: `app.localhost`, `platform.localhost`, `intake.localhost`, URLs
@@ -106,8 +110,9 @@ defaults are the production values.
 
 From `scripts/stack/config-hashes.sh`: `CONFIG_HASH_DB_BOOTSTRAP`, `CONFIG_HASH_DB_SERVICES`,
 `CONFIG_HASH_DB_EXTENSIONS`, `CONFIG_HASH_DB_EXTRA_ROLES`, `CONFIG_HASH_DB_INITDB`,
-`CONFIG_HASH_RABBITMQ_CONF`, `CONFIG_HASH_WEB_CLINIC_CONFIG`, `CONFIG_HASH_WEB_PLATFORM_CONFIG`
-(all required).
+`CONFIG_HASH_RABBITMQ_CONF`, `CONFIG_HASH_WEB_CLINIC_CONFIG`, `CONFIG_HASH_WEB_PLATFORM_CONFIG`,
+`CONFIG_HASH_LOKI_CONFIG`, `CONFIG_HASH_ALLOY_CONFIG`, `CONFIG_HASH_GRAFANA_DATASOURCE`,
+`CONFIG_HASH_GRAFANA_DASHBOARDS`, `CONFIG_HASH_GRAFANA_DASHBOARD_LOGS` (all required).
 
 `APP_URL`, `PLATFORM_URL` and `AUTH_URL` reach the web apps only through
 `scripts/stack/render-web-config.sh`, which reads them from the env file itself (never from
@@ -128,6 +133,9 @@ the shell). Each must be `http(s)://host[:port]` with no path and no trailing sl
 | web-clinic | `${WEB_CLINIC_IMAGE}` | internal | 128m | any, 10s delay |
 | web-platform | `${WEB_PLATFORM_IMAGE}` | internal | 128m | any, 10s delay |
 | web-intake | `${WEB_INTAKE_IMAGE}` | internal | 128m | any, 10s delay |
+| loki | `grafana/loki:3.7.11` (as compose) | internal | 512m | any, 10s delay |
+| alloy | `grafana/alloy:v1.22.0` (as compose), global: one task per node | internal | 256m | any, 10s delay |
+| grafana | `grafana/grafana:13.3.2` (as compose) | internal | 512m | any, 10s delay |
 
 - **postgres**: same command and volume (`clingrove_pgdata`) as compose. `db/bootstrap.sh` and
   its lists are configs at the compose paths (`/clingrove-db/...`,
@@ -172,6 +180,30 @@ the shell). Each must be `http(s)://host[:port]` with no path and no trailing sl
   `assets/config.json` as a config at `/usr/share/nginx/html/assets/config.json` (mode 0444),
   which replaces the dev file in the image. web-intake has no `config.json` (no login).
 
+- **loki, alloy, grafana** (observability): same images and settings as compose, no ports,
+  one replica each except alloy; updates `stop-first` with `failure_action: rollback`. Their
+  files are configs (mode 0444) at the compose mount paths. How logs are collected and
+  labelled: [Observability](../observability/README.md).
+- **loki**: command as compose (`-config.file=/etc/loki/loki.yaml -target=all`), config
+  `loki_config` at `/etc/loki/loki.yaml`, volume `clingrove_stack_loki` at `/loki`. No
+  healthcheck: the image has no shell. Logs are kept 7 days (`retention_period: 168h`).
+- **alloy**: `mode: global`, so every node runs one task that reads that node's containers.
+  The only service that mounts `/var/run/docker.sock` (a read-only bind; socket access is
+  root-equivalent on the node). Command as compose except
+  `--server.http.listen-addr=127.0.0.1:12345` (UI reachable only inside the container) and
+  `--disable-reporting`. `CLINGROVE_ENV` (required) becomes the `env` label.
+  `config/alloy/config.alloy` is the same file as the dev stack: it keeps containers of compose
+  project `clingrove` or stack namespace `clingrove`. No healthcheck, as compose.
+- **grafana**: environment and healthcheck as compose, plus
+  `GF_ANALYTICS_CHECK_FOR_UPDATES=false` and `GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false`
+  (internal has no route out). Configs: `grafana_datasource`
+  (`/etc/grafana/provisioning/datasources/loki.yaml`), `grafana_dashboards`
+  (`/etc/grafana/provisioning/dashboards/clingrove.yaml`) and `grafana_dashboard_logs`
+  (`/etc/grafana/dashboards/logs-by-service.json`). Login `admin` with the password from the
+  secret `grafana_admin`. Grafana reads that password **only when its volume
+  (`clingrove_stack_grafana`) is empty**, at the first start; changing the secret later does
+  not change the password.
+
 No Mailpit: SMTP comes from the env file. The compose healthchecks are kept.
 
 ## Networks
@@ -179,9 +211,38 @@ No Mailpit: SMTP comes from the env file. The compose healthchecks are kept.
 | Network | Driver | Members | Notes |
 |---|---|---|---|
 | `edge` | overlay | keycloak, gateway | Side a proxy or the outside reaches. |
-| `internal` | overlay, `internal: true` | postgres, rabbitmq, keycloak, keycloak-config, tenant-admin, patient, clingrove-ocr, gateway, web-clinic, web-platform, web-intake | No route out of the cluster. |
+| `internal` | overlay, `internal: true` | postgres, rabbitmq, keycloak, keycloak-config, tenant-admin, patient, clingrove-ocr, gateway, web-clinic, web-platform, web-intake, loki, alloy, grafana | No route out of the cluster. |
 
 No port is published. `stack/stack.local.yml` (later task) adds 8080 and 8180 for a local Swarm.
+Grafana has no address yet (see [Open decisions](#open-decisions)).
+
+## Volumes
+
+| Volume | Service | Holds |
+|---|---|---|
+| `clingrove_pgdata` | postgres | Databases (same name as the dev stack). |
+| `clingrove_rabbitmq` | rabbitmq | Broker state (same name as the dev stack). |
+| `clingrove_stack_loki` | loki | Stored logs (7 days). |
+| `clingrove_stack_alloy` | alloy | Alloy's reading positions, one volume per node (global service). |
+| `clingrove_stack_grafana` | grafana | Grafana's database (users, the admin password set at first start). |
+
+The observability volumes have their own names, not the dev ones (`clingrove_loki`,
+`clingrove_alloy`, `clingrove_grafana`), so a local Swarm never shares them with the dev stack.
+
+## Configs
+
+| Config | Service | File | Path in the container |
+|---|---|---|---|
+| `db_bootstrap`, `db_services`, `db_extensions`, `db_extra_roles`, `db_initdb` | postgres | `db/...` | `/clingrove-db/...`, `/docker-entrypoint-initdb.d/10-bootstrap.sh` |
+| `rabbitmq_conf` | rabbitmq | `config/rabbitmq/rabbitmq.conf` | `/etc/rabbitmq/rabbitmq.conf` |
+| `web_clinic_config`, `web_platform_config` | web-clinic, web-platform | `generated/web/<app>.config.json` | `/usr/share/nginx/html/assets/config.json` |
+| `loki_config` | loki | `config/loki/loki.yaml` | `/etc/loki/loki.yaml` |
+| `alloy_config` | alloy | `config/alloy/config.alloy` | `/etc/alloy/config.alloy` |
+| `grafana_datasource` | grafana | `config/grafana/provisioning/datasources/loki.yaml` | `/etc/grafana/provisioning/datasources/loki.yaml` |
+| `grafana_dashboards` | grafana | `config/grafana/provisioning/dashboards/clingrove.yaml` | `/etc/grafana/provisioning/dashboards/clingrove.yaml` |
+| `grafana_dashboard_logs` | grafana | `config/grafana/dashboards/logs-by-service.json` | `/etc/grafana/dashboards/logs-by-service.json` |
+
+Each name is `clingrove_<config>_${CONFIG_HASH_<CONFIG>}` (see [Config hashes](#config-hashes)).
 
 ## Secrets
 
@@ -205,11 +266,12 @@ line). The stack never creates them. Values: as in `secrets.manifest` / `make in
 | `tenant_admin_field_key`, `tenant_admin_blind_key` | tenant-admin | Field encryption and blind-index keys. |
 | `patient_field_key`, `patient_blind_key` | patient | Field encryption and blind-index keys. |
 | `patient_intake_key`, `patient_intake_session_key`, `patient_captcha_key` | patient | Intake link, intake session and captcha keys. |
+| `grafana_admin` | grafana | Password of the Grafana login `admin`. Read only when the Grafana volume is empty (first start). |
 
 clingrove-ocr, the gateway and the web apps use no secret. Each service has the same secret list as in
 compose.yml.
 
-Not used here: `kc_dev_user_password` (no dev users) and `grafana_admin`. When `db/services.txt` or `db/extra-roles.txt` gains a line, add the
+Not used here: `kc_dev_user_password` (no dev users). When `db/services.txt` or `db/extra-roles.txt` gains a line, add the
 `db_*` secrets to both the top-level `secrets:` and the postgres service.
 
 ## Config hashes
@@ -232,7 +294,8 @@ Files used as configs must have LF line endings (they run in Linux containers; a
 changes the hash). `.gitattributes` keeps them LF on checkout; the script stops with exit 1
 on a file with CRLF. Configs: `db/bootstrap.sh`, `db/services.txt`, `db/extensions.txt`,
 `db/extra-roles.txt`, `db/initdb/10-bootstrap.sh`, `config/rabbitmq/rabbitmq.conf`,
-`generated/web/clinic.config.json`, `generated/web/platform.config.json`. A new
+`generated/web/clinic.config.json`, `generated/web/platform.config.json`, `config/loki/loki.yaml`,
+`config/alloy/config.alloy` and the three Grafana files under `config/grafana/`. A new
 config needs a line in the script and a `CONFIG_HASH_*` variable in `stack.yml`.
 
 The two web configs are generated, not committed: if one is missing, the script says to run
@@ -287,3 +350,13 @@ pick up a new config on the next load.
   The stack does not run that script yet.
 - **Migrations and replicas.** Flyway runs at service startup and each service has one
   replica. HLD-001 §11 asks for a one-off migration task and two or more replicas per service.
+- **Loki storage (D-06).** Loki stores logs on its volume, on one node's disk. HLD-001 §8.4
+  asks for object storage. Until D-06 is decided, a multi-node Swarm needs a placement
+  constraint for loki so its volume stays on one node.
+- **Log retention (D-08).** Logs are kept 7 days (`retention_period: 168h` in
+  `config/loki/loki.yaml`, as the dev stack) until D-08 is decided.
+- **Docker socket proxy.** Alloy mounts the Docker socket read-only, which is still
+  root-equivalent on the node. HLD-001 suggests a Docker socket proxy in production, which
+  exposes only the calls Alloy needs.
+- **No address for Grafana.** Grafana is on `internal` only and publishes no port, so it
+  cannot be opened until a later task gives it an address (proxy route or local port).

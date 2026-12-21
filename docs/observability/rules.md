@@ -17,10 +17,14 @@ Loki stays fast only if labels have few possible values. So there are exactly fo
 
 | Label | Value | Set by |
 |---|---|---|
-| `service` | The compose service name, e.g. `tenant-admin` | Alloy, from Docker |
-| `container` | The container name, e.g. `clingrove-tenant-admin-1` | Alloy, from Docker |
-| `env` | `dev` | Alloy, for every line |
+| `service` | The service name, e.g. `tenant-admin`: the compose service, or in Swarm the stack service without `clingrove_` | Alloy, from Docker |
+| `container` | The container name, e.g. `clingrove-tenant-admin-1`; in Swarm the task's, e.g. `clingrove_tenant-admin.1.<task id>` | Alloy, from Docker |
+| `env` | `dev` in the dev stack; in Swarm `CLINGROVE_ENV` (`local`, `staging` or `production`) | Alloy, for every line |
 | `level` | The log level, e.g. `INFO`, `ERROR` | Alloy, from JSON lines only |
+
+The same values come from both stacks, so a query for `{service="gateway"}` works in
+either; filter on `env` to tell them apart. How Alloy recognises the containers:
+[Overview](README.md#how-containers-are-recognised).
 
 Nothing else may become a label. Loki's automatic `service_name` label is turned off
 (`discover_service_name: []` in `config/loki/loki.yaml`), so it doesn't duplicate

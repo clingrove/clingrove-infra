@@ -1,5 +1,9 @@
 // Grafana Alloy: Docker container logs -> Loki (CLG-82, HLD-001 section 8.4, D-13).
 //
+// One file for both stacks: the dev compose stack (compose.yml) and the Swarm stack
+// (stack/stack.yml, CLG-252). Only Clingrove's containers are read, recognised by their
+// compose project or their stack namespace.
+//
 // Label rule: only service, container, env and level are labels (low cardinality).
 // correlationId and orgId are NEVER labels; they go into structured metadata.
 
@@ -11,26 +15,45 @@ discovery.relabel "containers" {
   // Filter targets here, before tailing: other projects' containers are never read.
   targets = discovery.docker.containers.targets
 
-  // Only containers of the compose project "clingrove".
+  // Only containers of Clingrove, in either stack:
+  //   dev (compose.yml):  compose project "clingrove"      -> "clingrove;"
+  //   Swarm (stack.yml):  stack namespace "clingrove"      -> ";clingrove"
+  // The two source labels are joined with ";" (the default separator); a missing label
+  // is empty.
   rule {
-    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
-    regex         = "clingrove"
-    action        = "keep"
+    source_labels = [
+      "__meta_docker_container_label_com_docker_compose_project",
+      "__meta_docker_container_label_com_docker_stack_namespace",
+    ]
+    regex  = "clingrove;.*|.*;clingrove"
+    action = "keep"
   }
 
-  // Not Alloy's own logs.
+  // service: the compose service name in dev ...
   rule {
     source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "(.+)"
+    target_label  = "service"
+  }
+
+  // ... or, in Swarm, the service name without the stack prefix ("clingrove_gateway" ->
+  // "gateway"). A rule whose regex does not match leaves the label unchanged, so each
+  // rule only sets service in its own stack.
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_swarm_service_name"]
+    regex         = "clingrove_(.+)"
+    target_label  = "service"
+  }
+
+  // Not Alloy's own logs. After both rules above, so it works in both stacks.
+  rule {
+    source_labels = ["service"]
     regex         = "alloy"
     action        = "drop"
   }
 
-  rule {
-    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
-    target_label  = "service"
-  }
-
-  // Docker reports names as "/clingrove-postgres-1": strip the leading slash.
+  // Docker reports names as "/clingrove-postgres-1" (dev) or
+  // "/clingrove_postgres.1.<task id>" (Swarm): strip the leading slash.
   rule {
     source_labels = ["__meta_docker_container_name"]
     regex         = "/?(.*)"
@@ -76,7 +99,9 @@ loki.write "loki" {
     url = "http://loki:3100/loki/api/v1/push"
   }
 
+  // env: CLINGROVE_ENV from Alloy's environment (local, staging or production in the
+  // Swarm stack); dev when it is unset or empty, as in compose.yml, which does not set it.
   external_labels = {
-    env = "dev",
+    env = coalesce(sys.env("CLINGROVE_ENV"), "dev"),
   }
 }

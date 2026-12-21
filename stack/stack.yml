@@ -1,5 +1,5 @@
 # Production stack (Docker Swarm, HLD-001 §11): data and identity (CLG-249), services and
-# gateway (CLG-250), web apps (CLG-251).
+# gateway (CLG-250), web apps (CLG-251), observability (CLG-252).
 # compose.yml stays the dev stack. Deploy with docker stack deploy; how the variables are
 # loaded and how config hashes work: docs/production/stack.md.
 #
@@ -57,6 +57,23 @@ configs:
   web_platform_config:
     name: clingrove_web_platform_config_${CONFIG_HASH_WEB_PLATFORM_CONFIG:?run render-web-config.sh <env>, then config-hashes.sh}
     file: ../generated/web/platform.config.json
+  # Observability (CLG-252): the same files compose.yml mounts. config.alloy serves both
+  # stacks (it reads the compose project or the stack namespace).
+  loki_config:
+    name: clingrove_loki_config_${CONFIG_HASH_LOKI_CONFIG:?run scripts/stack/config-hashes.sh}
+    file: ../config/loki/loki.yaml
+  alloy_config:
+    name: clingrove_alloy_config_${CONFIG_HASH_ALLOY_CONFIG:?run scripts/stack/config-hashes.sh}
+    file: ../config/alloy/config.alloy
+  grafana_datasource:
+    name: clingrove_grafana_datasource_${CONFIG_HASH_GRAFANA_DATASOURCE:?run scripts/stack/config-hashes.sh}
+    file: ../config/grafana/provisioning/datasources/loki.yaml
+  grafana_dashboards:
+    name: clingrove_grafana_dashboards_${CONFIG_HASH_GRAFANA_DASHBOARDS:?run scripts/stack/config-hashes.sh}
+    file: ../config/grafana/provisioning/dashboards/clingrove.yaml
+  grafana_dashboard_logs:
+    name: clingrove_grafana_dashboard_logs_${CONFIG_HASH_GRAFANA_DASHBOARD_LOGS:?run scripts/stack/config-hashes.sh}
+    file: ../config/grafana/dashboards/logs-by-service.json
 
 # All secrets are created beforehand on a manager (docker secret create); this file never
 # creates them. The list and what each holds: docs/production/stack.md.
@@ -149,12 +166,23 @@ secrets:
     external: true
   patient_captcha_key:
     external: true
+  # Observability (CLG-252): Grafana's admin password.
+  grafana_admin:
+    external: true
 
 volumes:
   clingrove_pgdata:
     name: clingrove_pgdata
   clingrove_rabbitmq:
     name: clingrove_rabbitmq
+  # Observability (CLG-252): own names, not the dev volumes (clingrove_loki, ...), so a local
+  # Swarm never shares data with the dev stack on the same machine.
+  clingrove_stack_loki:
+    name: clingrove_stack_loki
+  clingrove_stack_alloy:
+    name: clingrove_stack_alloy
+  clingrove_stack_grafana:
+    name: clingrove_stack_grafana
 
 services:
   postgres:
@@ -646,3 +674,125 @@ services:
       resources:
         limits:
           memory: ${WEB_INTAKE_MEMORY_LIMIT:-128m}
+
+  # --- Observability (CLG-252): Loki stores logs, Alloy collects them, Grafana shows them.
+  # Same images and settings as compose.yml. Internal network only, no ports: Grafana gets an
+  # address in a later task. docs/production/stack.md and docs/observability/.
+
+  loki:
+    image: grafana/loki:3.7.11
+    # Single binary, all components in one process; stores on its volume (one node's disk,
+    # see Open decisions in docs/production/stack.md).
+    command: ["-config.file=/etc/loki/loki.yaml", "-target=all"]
+    configs:
+      - source: loki_config
+        target: /etc/loki/loki.yaml
+        mode: 0444
+    volumes:
+      - clingrove_stack_loki:/loki
+    # Alloy and Grafana reach it at http://loki:3100. No healthcheck: the image is
+    # distroless (no shell, wget or curl), as in compose.yml.
+    networks:
+      - internal
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 10s
+      update_config:
+        order: stop-first
+        failure_action: rollback
+      resources:
+        limits:
+          memory: ${LOKI_MEMORY_LIMIT:-512m}
+
+  alloy:
+    image: grafana/alloy:v1.22.0
+    # UI on loopback inside the container only (no port is published); no usage reports
+    # (internal has no route out).
+    command:
+      - "run"
+      - "--server.http.listen-addr=127.0.0.1:12345"
+      - "--storage.path=/var/lib/alloy/data"
+      - "--disable-reporting"
+      - "/etc/alloy/config.alloy"
+    environment:
+      # The env label of every log line (config.alloy falls back to dev when unset).
+      CLINGROVE_ENV: ${CLINGROVE_ENV:?CLINGROVE_ENV is not set (load stack/env/<env>.env)}
+      TZ: UTC
+    configs:
+      - source: alloy_config
+        target: /etc/alloy/config.alloy
+        mode: 0444
+    volumes:
+      - clingrove_stack_alloy:/var/lib/alloy/data
+      # Read-only Docker socket of the node, for container discovery and log tailing.
+      # WARNING: socket access is root-equivalent on the host. Only alloy gets it.
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        read_only: true
+    networks:
+      - internal
+    # No healthcheck, as compose.yml.
+    deploy:
+      # One task on every node: each reads the logs of its own node's containers.
+      mode: global
+      restart_policy:
+        condition: any
+        delay: 10s
+      update_config:
+        order: stop-first
+        failure_action: rollback
+      resources:
+        limits:
+          memory: ${ALLOY_MEMORY_LIMIT:-256m}
+
+  grafana:
+    image: grafana/grafana:13.3.2
+    # Datasource and dashboards are provisioned from files (configs at the compose paths);
+    # nothing is set up by hand in the UI.
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      GF_SECURITY_ADMIN_USER: admin
+      # Read only when the Grafana volume is empty (first start).
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      # internal has no route out: no update checks.
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      TZ: UTC
+    secrets:
+      - grafana_admin
+    configs:
+      - source: grafana_datasource
+        target: /etc/grafana/provisioning/datasources/loki.yaml
+        mode: 0444
+      - source: grafana_dashboards
+        target: /etc/grafana/provisioning/dashboards/clingrove.yaml
+        mode: 0444
+      - source: grafana_dashboard_logs
+        target: /etc/grafana/dashboards/logs-by-service.json
+        mode: 0444
+    volumes:
+      - clingrove_stack_grafana:/var/lib/grafana
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
+      interval: 10s
+      retries: 10
+      start_period: 20s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 10s
+      update_config:
+        order: stop-first
+        failure_action: rollback
+      resources:
+        limits:
+          memory: ${GRAFANA_MEMORY_LIMIT:-512m}
