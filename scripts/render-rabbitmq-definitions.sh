@@ -7,14 +7,33 @@
 # Passwords are stored as rabbit_password_hashing_sha256 hashes:
 #   base64(salt4 + sha256(salt4 + password)). Passwords are never printed.
 # Needs bash and openssl.
+#
+#   scripts/render-rabbitmq-definitions.sh [--secrets-dir <dir>] [--out-dir <dir>]
+#
+# --secrets-dir: folder with the mq_* files (default secrets/). --out-dir: existing folder for
+# rabbitmq-definitions.json (default generated/). Relative paths are from the current
+# directory. scripts/stack/create-secrets.sh uses both (CLG-254).
 set -euo pipefail
+
+secrets_arg=
+out_arg=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --secrets-dir|--out-dir)
+      [ $# -ge 2 ] && [ -d "$2" ] || { echo "$1 needs an existing folder" >&2; exit 1; }
+      if [ "$1" = --secrets-dir ]; then secrets_arg=$(cd "$2" && pwd); else out_arg=$(cd "$2" && pwd); fi
+      shift 2
+      ;;
+    *) echo "unknown argument: $1" >&2; exit 1 ;;
+  esac
+done
 
 cd "$(dirname "$0")/.."
 
 services=db/services.txt
 permissions=config/rabbitmq/permissions.txt
-secrets=secrets
-out_dir=generated
+secrets=${secrets_arg:-secrets}
+out_dir=${out_arg:-generated}
 out=$out_dir/rabbitmq-definitions.json
 vhost=clingrove
 

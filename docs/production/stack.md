@@ -21,6 +21,7 @@ gateway), the web apps (CLG-251: web-clinic, web-platform, web-intake) and obser
 | `scripts/stack/config-hashes.sh` | Prints `CONFIG_HASH_*=<hash>` for every file used as a Swarm config (see [Config hashes](#config-hashes)). |
 | `stack/stack.local.yml` | Local Swarm only (CLG-253), merged over `stack.yml`: ports with `mode: host` (gateway 8080, Keycloak 8180, Grafana 3000, Mailpit 8025), Grafana also on `edge`, both networks `attachable: true`, and Mailpit. How to run it: [Local Swarm run](local-run.md). |
 | `scripts/stack/check.sh` | `make stack-check`: checks both files without secrets or a daemon (see [Validation](#validation)). |
+| `scripts/stack/create-secrets.sh <env>` | Creates the Docker secrets of a staging or production Swarm with new values and an encrypted copy: [Secrets on a server](secrets.md). |
 
 The env files hold no secrets and no real host names. Paths in `stack.yml` are relative to
 `stack/` (`../db/bootstrap.sh`).
@@ -260,9 +261,11 @@ Each name is `clingrove_<config>_${CONFIG_HASH_<CONFIG>}` (see [Config hashes](#
 
 ## Secrets
 
-All are `external: true`: create them on a manager before the first deploy, for example
-`docker secret create db_keycloak secrets/db_keycloak` (a file, never a value on the command
-line). The stack never creates them. Values: as in `secrets.manifest` / `make init`.
+All are `external: true`: create them on a manager before the first deploy. The stack never
+creates them. Staging and production: `scripts/stack/create-secrets.sh`, see
+[Secrets on a server](secrets.md) (formats, the age key pair, where to keep the encrypted copy,
+how to read a password). The local Swarm (`make stack-up-local`) uses the dev values from
+`secrets/`.
 
 | Secret | Service | Holds |
 |---|---|---|
@@ -285,7 +288,7 @@ line). The stack never creates them. Values: as in `secrets.manifest` / `make in
 clingrove-ocr, the gateway and the web apps use no secret. Each service has the same secret list as in
 compose.yml.
 
-Not used here: `kc_dev_user_password` (no dev users). When `db/services.txt` or `db/extra-roles.txt` gains a line, add the
+Not used here: `kc_dev_user_password` (no dev users; `:dev` in `secrets.manifest`). When `db/services.txt` or `db/extra-roles.txt` gains a line, add the
 `db_*` secrets to both the top-level `secrets:` and the postgres service.
 
 ## Config hashes

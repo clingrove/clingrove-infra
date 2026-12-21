@@ -50,7 +50,7 @@ IDE        ?=
 IDE_HELPERS := $(sort $(shell tr -d '\r' < $(IDE_TABLE) | awk -v ide=" $(IDE) " '$$1 ~ /^[a-z]/ && NF >= 5 && index(ide, " " $$1 " ") { gsub(",", " ", $$5); print $$5 }'))
 IDE_DOCKER := $(filter-out web-clinic web-platform $(IDE),$(APPS_SERVICES)) $(filter-out $(APPS_SERVICES),$(IDE_HELPERS))
 
-.PHONY: help init check-secrets config lint gitleaks ci doctor rabbit-definitions \
+.PHONY: help init check-secrets config lint gitleaks ci doctor rabbit-definitions secrets-test secrets-test-swarm \
 	check-keycloak-repo check-gateway-repo check-tenant-admin-repo check-web-repo up up-obs up-apps redeploy down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \
 	up-ide ide-env smoke-s2s test-db test-keycloak test-keycloak-config test-mailpit test-apps test-ide test-e3 test \
 	stack-check stack-up-local stack-down-local stack-reset-local stack-super-user-local stack-smoke-local
@@ -65,7 +65,7 @@ init: ## Create missing secrets listed in secrets.manifest
 
 check-secrets: ## Fail if a secret from secrets.manifest is missing or empty
 	@missing=$$(tr -d '\r' < secrets.manifest | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//' \
-		| grep -vE '^(#|$$)' | sed 's/:key32$$//' | while read -r n; do [ -s "secrets/$$n" ] || echo "$$n"; done); \
+		| grep -vE '^(#|$$)' | sed 's/:.*$$//' | while read -r n; do [ -s "secrets/$$n" ] || echo "$$n"; done); \
 	if [ -n "$$missing" ]; then \
 		echo "missing secrets: $$(echo $$missing)" >&2; \
 		echo "run: make init" >&2; \
@@ -85,7 +85,7 @@ gitleaks: ## Scan git history for secrets (skipped if gitleaks is not installed)
 		echo "gitleaks not installed; skipping secret scan (CI still runs it)"; \
 	fi
 
-ci: init config lint stack-check gitleaks ## Run the CI checks locally
+ci: init config lint stack-check secrets-test gitleaks ## Run the CI checks locally
 
 doctor: ## Check tools (docker, compose v2, make, openssl, jq, curl) and free ports
 	@bash scripts/doctor.sh
@@ -361,6 +361,12 @@ test-e3: ## E3 end-to-end test: 15 gateway/Keycloak checks (scripts/test-e3.sh; 
 test: test-db test-keycloak test-keycloak-config test-mailpit ## Run all stack tests (test-db, test-keycloak, test-keycloak-config, test-mailpit)
 
 # --- Production stack on a local single-node Swarm (CLG-253, docs/production/local-run.md) --
+
+secrets-test: ## Offline tests of scripts/stack/create-secrets.sh and the shared secret code (no Swarm, no age)
+	@bash scripts/stack/test-create-secrets.sh
+
+secrets-test-swarm: ## Swarm tests of create-secrets.sh with env test on this machine (needs age; removes only clingrove.env=test secrets)
+	@bash scripts/stack/test-create-secrets.sh --swarm
 
 stack-check: ## Check stack/stack.yml and stack/stack.local.yml (no secrets, daemon or running stack needed)
 	@bash scripts/stack/check.sh

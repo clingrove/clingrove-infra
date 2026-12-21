@@ -68,7 +68,7 @@ Why: [Database: Adding a service](../database/changes.md#adding-a-service-or-a-l
 
 ## Add a secret
 
-1. Add its name to `secrets.manifest`. Add `:key32` at the end for a 32-byte key.
+1. Add its name to `secrets.manifest`. Add `:key32` at the end for a 32-byte key, `:dev` for a dev-only secret (never created on a server).
 2. In `compose.yml`, declare it in the top-level `secrets:` block, and list it under
    `secrets:` in each service that needs it.
 3. `make init`, then `make up` (or `make up-apps`).

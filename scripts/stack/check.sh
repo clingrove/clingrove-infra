@@ -11,6 +11,8 @@
 # 3. Fails if stack.yml publishes a port, if a service other than alloy mounts the Docker
 #    socket, if a ghcr.io/clingrove image has no @sha256 digest, or if the network internal is
 #    not internal: true, in either result, or if a ${VAR:?message} message has a hyphen.
+# 4. Fails if a secret of stack.yml is neither a non-dev name of secrets.manifest nor
+#    rabbitmq_definitions, so scripts/stack/create-secrets.sh can create it (CLG-254).
 # Prints PASS or FAIL per check; exit 1 if any fails.
 set -euo pipefail
 
@@ -20,7 +22,7 @@ cd "$(dirname "$0")/../.."
 
 case "${1:-}" in
   "") ;;
-  -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown argument: $1" >&2; exit 1 ;;
 esac
 
@@ -116,6 +118,17 @@ if [ -n "$alone_json" ]; then
   fi
 fi
 rules "$STACK_FILE" "$alone_json"
+
+# Every secret of stack.yml can be created by scripts/stack/create-secrets.sh (CLG-254).
+if ! problems=$(stack_secrets_problems "$STACK_FILE" secrets.manifest); then
+  fail "secrets.manifest is invalid"
+elif [ -z "$(stack_secret_names "$STACK_FILE")" ]; then
+  fail "no secrets found under secrets: in $STACK_FILE"
+elif [ -n "$problems" ]; then
+  fail "$STACK_FILE secrets not covered: $(printf '%s; ' "$problems" | tr '\n' ';')"
+else
+  pass "every secret of $STACK_FILE is a non-dev name of secrets.manifest or rabbitmq_definitions"
+fi
 rules "$STACK_FILE + $STACK_LOCAL_FILE" "$merged_json"
 
 if [ "$failed" -ne 0 ]; then
