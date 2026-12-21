@@ -139,7 +139,9 @@ if [ -n "$(docker ps -q --filter "label=com.docker.stack.namespace=$STACK_NAME")
   [ -n "$(docker ps -q --filter label=com.docker.compose.project=clingrove)" ]; then
   die "the local stack (or the dev stack) is running; stop it yourself first, then run again"
 fi
-[ -z "$(docker secret ls -q --filter label=clingrove.env=test)" ] ||
+# The test label as a docker --filter value (one place; quoted where used).
+test_filter=label=clingrove.env=test
+[ -z "$(docker secret ls -q --filter "$test_filter")" ] ||
   die "secrets with the label clingrove.env=test exist already; remove them first"
 
 names=()
@@ -151,7 +153,7 @@ done
 
 remove_test_secrets() {
   local ids
-  ids=$(docker secret ls -q --filter label=clingrove.env=test | tr -d '\r')
+  ids=$(docker secret ls -q --filter "$test_filter" | tr -d '\r')
   [ -z "$ids" ] || docker secret rm $ids >/dev/null
 }
 SWARM_READY=1
@@ -164,7 +166,7 @@ OUT=$T/copies
 snapshot() { docker secret ls --format '{{.ID}} {{.Name}}' | tr -d '\r' | sort; }
 copies() { ls "$OUT" | sort; }
 leftovers() { ls -d /dev/shm/clingrove-secrets.* "${TMPDIR:-/tmp}"/clingrove-secrets.* 2>/dev/null || true; }
-test_names() { docker secret ls --filter label=clingrove.env=test --format '{{.Name}}' | tr -d '\r' | sort; }
+test_names() { docker secret ls --filter "$test_filter" --format '{{.Name}}' | tr -d '\r' | sort; }
 sorted() { printf '%s\n' "$@" | sort; }
 
 # run_cs <stdin text> <args...>: create-secrets.sh, output in $T/out, exit code in $code.

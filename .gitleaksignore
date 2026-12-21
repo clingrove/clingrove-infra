@@ -1,0 +1,4 @@
+# False positives (gitleaks fingerprints: <commit>:<file>:<rule>:<line>).
+# CLG-254: a docker --filter label value (label=clingrove.env=test) in the test script, read
+# as a generic API key; the line was rewritten in the next commit.
+3d894532e1c90725751d46488bc1a4da370dc310:scripts/stack/test-create-secrets.sh:generic-api-key:167
