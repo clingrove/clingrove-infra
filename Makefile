@@ -52,7 +52,8 @@ IDE_DOCKER := $(filter-out web-clinic web-platform $(IDE),$(APPS_SERVICES)) $(fi
 
 .PHONY: help init check-secrets config lint gitleaks ci doctor rabbit-definitions \
 	check-keycloak-repo check-gateway-repo check-tenant-admin-repo check-web-repo up up-obs up-apps redeploy down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \
-	up-ide ide-env smoke-s2s test-db test-keycloak test-keycloak-config test-mailpit test-apps test-ide test-e3 test
+	up-ide ide-env smoke-s2s test-db test-keycloak test-keycloak-config test-mailpit test-apps test-ide test-e3 test \
+	stack-check stack-up-local stack-down-local stack-reset-local stack-super-user-local stack-smoke-local
 
 help: ## List targets (default)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -84,7 +85,7 @@ gitleaks: ## Scan git history for secrets (skipped if gitleaks is not installed)
 		echo "gitleaks not installed; skipping secret scan (CI still runs it)"; \
 	fi
 
-ci: init config lint gitleaks ## Run the CI checks locally
+ci: init config lint stack-check gitleaks ## Run the CI checks locally
 
 doctor: ## Check tools (docker, compose v2, make, openssl, jq, curl) and free ports
 	@bash scripts/doctor.sh
@@ -358,3 +359,33 @@ test-e3: ## E3 end-to-end test: 15 gateway/Keycloak checks (scripts/test-e3.sh; 
 	@bash scripts/test-e3.sh
 
 test: test-db test-keycloak test-keycloak-config test-mailpit ## Run all stack tests (test-db, test-keycloak, test-keycloak-config, test-mailpit)
+
+# --- Production stack on a local single-node Swarm (CLG-253, docs/production/local-run.md) --
+
+stack-check: ## Check stack/stack.yml and stack/stack.local.yml (no secrets, daemon or running stack needed)
+	@bash scripts/stack/check.sh
+
+stack-up-local: ## Start the production stack on a single-node Swarm on this machine (dev stack must be down)
+	@bash scripts/stack/up-local.sh
+
+stack-down-local: ## Remove the local Swarm stack and its local Docker secrets (volumes and Swarm kept)
+	@bash scripts/stack/down-local.sh
+
+stack-reset-local: ## DESTRUCTIVE: stack-down-local, then delete the clingrove_stack_* volumes (asks 'yes'; RESET_CONFIRM=yes)
+	@confirm="$(RESET_CONFIRM)"; \
+	if [ "$$confirm" != "yes" ]; then \
+		printf 'This removes the local Swarm stack and deletes its volumes (clingrove_stack_*: database, RabbitMQ, Loki, Grafana).\n'; \
+		printf 'The dev stack volumes and secrets/ are kept. Type yes to continue: '; \
+		read -r confirm || confirm=""; \
+	fi; \
+	if [ "$$confirm" != "yes" ]; then \
+		echo "stack-reset-local aborted; nothing changed"; \
+		exit 1; \
+	fi
+	@bash scripts/stack/down-local.sh --volumes
+
+stack-super-user-local: ## Create the local Super User super.local@example.test in the local stack (idempotent)
+	@bash scripts/stack/create-super-user-local.sh
+
+stack-smoke-local: ## Smoke tests of the local Swarm stack: s2s, hosts, config.json, headers, routes, Loki
+	@bash scripts/stack/smoke-local.sh

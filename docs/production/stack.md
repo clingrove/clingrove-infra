@@ -19,7 +19,8 @@ gateway), the web apps (CLG-251: web-clinic, web-platform, web-intake) and obser
 | `stack/web/clinic.config.json.tmpl`, `stack/web/platform.config.json.tmpl` | Templates of the clinic and platform apps' `assets/config.json` (same keys as the dev files in clingrove-web). Placeholders `${AUTH_URL}`, `${APP_URL}`, `${PLATFORM_URL}`. Committed, LF. |
 | `scripts/stack/render-web-config.sh <env>` | Fills the templates from `stack/env/<env>.env` into `generated/web/clinic.config.json` and `generated/web/platform.config.json` (see [Web runtime config](#web-runtime-config)). |
 | `scripts/stack/config-hashes.sh` | Prints `CONFIG_HASH_*=<hash>` for every file used as a Swarm config (see [Config hashes](#config-hashes)). |
-| `stack/stack.local.yml` | Not created yet (later task): publishes the local ports 8080 and 8180. |
+| `stack/stack.local.yml` | Local Swarm only (CLG-253), merged over `stack.yml`: ports with `mode: host` (gateway 8080, Keycloak 8180, Grafana 3000, Mailpit 8025), Grafana also on `edge`, both networks `attachable: true`, and Mailpit. How to run it: [Local Swarm run](local-run.md). |
+| `scripts/stack/check.sh` | `make stack-check`: checks both files without secrets or a daemon (see [Validation](#validation)). |
 
 The env files hold no secrets and no real host names. Paths in `stack.yml` are relative to
 `stack/` (`../db/bootstrap.sh`).
@@ -46,7 +47,10 @@ docker stack deploy -c stack/stack.yml clingrove # on a Swarm manager, secrets c
 ```
 
 Every required variable is written `${VAR:?message}`: a missing one stops `config` and
-`deploy` with that message instead of deploying an empty value.
+`deploy` with that message instead of deploying an empty value. The message must not contain
+a hyphen: `docker stack deploy` before Docker 23 splits `${VAR:?a-b}` at the hyphen, reads it as
+a default and deploys the message as the value (seen with Docker 20.10 on CLG-253).
+`make stack-check` fails on such a message.
 
 Docker Compose before 2.17 takes only one `--env-file` (the last one wins). To check without
 touching the shell, join the three files into one first:
@@ -137,13 +141,14 @@ the shell). Each must be `http(s)://host[:port]` with no path and no trailing sl
 | alloy | `grafana/alloy:v1.22.0` (as compose), global: one task per node | internal | 256m | any, 10s delay |
 | grafana | `grafana/grafana:13.3.2` (as compose) | internal | 512m | any, 10s delay |
 
-- **postgres**: same command and volume (`clingrove_pgdata`) as compose. `db/bootstrap.sh` and
+- **postgres**: same command as compose, own volume `clingrove_stack_pgdata` (never the dev
+  `clingrove_pgdata`). `db/bootstrap.sh` and
   its lists are configs at the compose paths (`/clingrove-db/...`,
   `/docker-entrypoint-initdb.d/10-bootstrap.sh`), scripts mode 0555. `SECRETS_DIR=/run/secrets`:
   the bootstrap reads each role password from `/run/secrets/db_<role>`. The initdb script runs
   only on an empty volume; to re-run the bootstrap, exec `/clingrove-db/bootstrap.sh` in the task.
 - **rabbitmq**: fixed hostname `rabbitmq` (node name `rabbit@rabbitmq`, so the volume
-  `clingrove_rabbitmq` is reused). `rabbitmq.conf` is a config; the rendered definitions are the
+  `clingrove_stack_rabbitmq` is reused). `rabbitmq.conf` is a config; the rendered definitions are the
   secret `rabbitmq_definitions` at `/etc/rabbitmq/definitions.json` (they hold password hashes).
 - **keycloak**: the clingrove-keycloak image has the theme, `KC_DB=postgres` and health built
   in, and an entrypoint that reads `db_keycloak` and `kc_admin`. DB settings as compose.
@@ -168,7 +173,10 @@ the shell). Each must be `http(s)://host[:port]` with no path and no trailing sl
 - **patient**: as compose, except `CLINGROVE_INTAKE_BASE_URL=${INTAKE_URL}`. OCR at
   `http://clingrove-ocr:8080`.
 - **clingrove-ocr**: `read_only: true` and `/tmp` as a tmpfs volume, nothing else: ID card
-  images must never reach a disk. Not routed by the gateway; only patient calls it.
+  images must never reach a disk. Not routed by the gateway; only patient calls it. The
+  released image has no curl or wget, so the healthcheck is the image's own (python, readiness
+  must answer 200); compose.yml's curl check never passes with the released image (compose only
+  marks it unhealthy, Swarm kills it).
 - **gateway**: routes on `APP_HOST`, `PLATFORM_HOST` and `INTAKE_HOST`. Upstreams are fixed
   (`http://tenant-admin:8080`, `http://patient:8080`, `http://web-clinic:8080`,
   `http://web-platform:8080`, `http://web-intake:8080`), not overridable: the stack has no IDE
@@ -204,7 +212,10 @@ the shell). Each must be `http(s)://host[:port]` with no path and no trailing sl
   (`clingrove_stack_grafana`) is empty**, at the first start; changing the secret later does
   not change the password.
 
-No Mailpit: SMTP comes from the env file. The compose healthchecks are kept.
+No Mailpit in `stack.yml`: SMTP comes from the env file. `stack/stack.local.yml` adds Mailpit for
+the local Swarm (`SMTP_HOST=mailpit` in `stack/env/local.env`). The compose healthchecks are
+kept, with longer start periods for postgres (180s), keycloak, tenant-admin and patient
+(120s): Swarm kills a container that is still unhealthy after its start period, compose does not.
 
 ## Networks
 
@@ -213,21 +224,24 @@ No Mailpit: SMTP comes from the env file. The compose healthchecks are kept.
 | `edge` | overlay | keycloak, gateway | Side a proxy or the outside reaches. |
 | `internal` | overlay, `internal: true` | postgres, rabbitmq, keycloak, keycloak-config, tenant-admin, patient, clingrove-ocr, gateway, web-clinic, web-platform, web-intake, loki, alloy, grafana | No route out of the cluster. |
 
-No port is published. `stack/stack.local.yml` (later task) adds 8080 and 8180 for a local Swarm.
-Grafana has no address yet (see [Open decisions](#open-decisions)).
+No port is published. `stack/stack.local.yml` adds 8080 (gateway), 8180 (Keycloak), 3000
+(Grafana, which joins `edge` for it) and 8025 (Mailpit) with `mode: host`, and makes both
+networks `attachable: true` for the smoke tests; it repeats the full network definitions so
+`internal` stays `internal: true` (checked by `make stack-check`).
 
 ## Volumes
 
 | Volume | Service | Holds |
 |---|---|---|
-| `clingrove_pgdata` | postgres | Databases (same name as the dev stack). |
-| `clingrove_rabbitmq` | rabbitmq | Broker state (same name as the dev stack). |
+| `clingrove_stack_pgdata` | postgres | Databases. |
+| `clingrove_stack_rabbitmq` | rabbitmq | Broker state. |
 | `clingrove_stack_loki` | loki | Stored logs (7 days). |
 | `clingrove_stack_alloy` | alloy | Alloy's reading positions, one volume per node (global service). |
 | `clingrove_stack_grafana` | grafana | Grafana's database (users, the admin password set at first start). |
 
-The observability volumes have their own names, not the dev ones (`clingrove_loki`,
-`clingrove_alloy`, `clingrove_grafana`), so a local Swarm never shares them with the dev stack.
+Every volume has its own `clingrove_stack_*` name, never a dev one (`clingrove_pgdata`,
+`clingrove_rabbitmq`, `clingrove_loki`, ...), so a local Swarm never opens the dev database or
+shares data with the dev stack. `make stack-reset-local` deletes only `clingrove_stack_*`.
 
 ## Configs
 
@@ -326,11 +340,43 @@ pick up a new config on the next load.
 
 ## Validation
 
+- `make stack-check` (`scripts/stack/check.sh`, also in `make ci` and the CI job `stack-check`):
+  renders the local web config, hashes, loads `local.env`, `images.env` and the hashes, runs
+  `docker compose config -q` for `stack.yml` alone and with `stack.local.yml` (and
+  `docker stack config` when the CLI has it), and fails if `stack.yml` publishes a port, if any
+  service but alloy mounts the Docker socket, if a `ghcr.io/clingrove` image has no `@sha256`
+  digest, or if `internal` is not `internal: true` in either result.
 - `docker compose -f stack/stack.yml config -q` with the three sources loaded.
 - `scripts/stack/render-web-config.sh <env>` first: `config -q` fails on a missing
   `CONFIG_HASH_WEB_*` otherwise.
 - `docker stack config -c stack/stack.yml` (Docker 25+ only) checks it with Swarm's own loader.
 - `make lint` runs yamllint on `stack/`.
+
+## Measured memory (local Swarm)
+
+Measured with `docker stats --no-stream` on 2026-12-21, right after `make stack-up-local` and
+`make stack-smoke-local` (idle, no users; Docker Desktop, 12 CPUs, 15.5 GiB). Starting values,
+not a load test.
+
+| Service | Used | Limit |
+|---|---|---|
+| postgres | 95 MiB | 1g |
+| rabbitmq | 139 MiB | 512m |
+| keycloak | 616 MiB | 1g |
+| tenant-admin | 363 MiB | 1g |
+| patient | 366 MiB | 1g |
+| clingrove-ocr | 541 MiB | 2g |
+| gateway | 222 MiB | 512m |
+| web-clinic | 11 MiB | 128m |
+| web-platform | 11 MiB | 128m |
+| web-intake | 10 MiB | 128m |
+| loki | 63 MiB | 512m |
+| alloy | 62 MiB | 256m |
+| grafana | 290 MiB | 512m |
+| mailpit (`stack.local.yml` only) | 9 MiB | 128m |
+| **Total** | **about 2.8 GiB** | **about 9.3 GiB** |
+
+keycloak-config is a one-shot task (512m limit) and is not running at that point.
 
 ## Open decisions
 
@@ -345,9 +391,11 @@ pick up a new config on the next load.
   address. Behind a proxy that is the proxy's address, so all anonymous visitors share one
   limit. Needs a gateway change (key on the client address from trusted proxies) before
   staging.
-- **tenant-admin cannot create logins yet.** It needs the admin permissions that
-  `clingrove-keycloak/scripts/apply-admin-permissions.sh` sets after keycloak-config has run.
-  The stack does not run that script yet.
+- **Admin permissions for tenant-admin (staging).** tenant-admin needs the admin permissions
+  that `clingrove-keycloak/scripts/apply-admin-permissions.sh` sets after keycloak-config has
+  run. The local run (`make stack-up-local`) runs it from the laptop against
+  http://127.0.0.1:8180. For staging it is still open how and where it runs (Keycloak's admin
+  API is not published there).
 - **Migrations and replicas.** Flyway runs at service startup and each service has one
   replica. HLD-001 §11 asks for a one-off migration task and two or more replicas per service.
 - **Loki storage (D-06).** Loki stores logs on its volume, on one node's disk. HLD-001 §8.4
@@ -358,5 +406,5 @@ pick up a new config on the next load.
 - **Docker socket proxy.** Alloy mounts the Docker socket read-only, which is still
   root-equivalent on the node. HLD-001 suggests a Docker socket proxy in production, which
   exposes only the calls Alloy needs.
-- **No address for Grafana.** Grafana is on `internal` only and publishes no port, so it
-  cannot be opened until a later task gives it an address (proxy route or local port).
+- **Grafana address.** Only the local Swarm publishes Grafana (port 3000, `stack.local.yml`).
+  `stack.yml` gives it no address: staging and production still need one (proxy route).
