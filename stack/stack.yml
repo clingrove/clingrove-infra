@@ -1,0 +1,351 @@
+# Production stack (Docker Swarm, HLD-001 §11): data and identity (CLG-249).
+# compose.yml stays the dev stack. Deploy with docker stack deploy; how the variables are
+# loaded and how config hashes work: docs/production/stack.md.
+#
+# Rules for this file: no build, depends_on, profiles, restart or container_name (Swarm
+# ignores or rejects them); restarts and memory come from deploy:. No published ports:
+# local ports come from stack/stack.local.yml (later task). Every secret is external.
+# Relative paths are relative to this folder (stack/).
+version: "3.8"
+
+networks:
+  # Ingress side: only services that a proxy or the outside must reach join edge.
+  edge:
+    driver: overlay
+  # Data and service traffic only; no route out of the cluster.
+  internal:
+    driver: overlay
+    internal: true
+
+# Swarm configs cannot be changed in place, so each name carries a hash of the file
+# content (scripts/stack/config-hashes.sh). A changed file gets a new config name and
+# docker stack deploy rolls the services that use it.
+configs:
+  db_bootstrap:
+    name: clingrove_db_bootstrap_${CONFIG_HASH_DB_BOOTSTRAP:?run scripts/stack/config-hashes.sh}
+    file: ../db/bootstrap.sh
+  db_services:
+    name: clingrove_db_services_${CONFIG_HASH_DB_SERVICES:?run scripts/stack/config-hashes.sh}
+    file: ../db/services.txt
+  db_extensions:
+    name: clingrove_db_extensions_${CONFIG_HASH_DB_EXTENSIONS:?run scripts/stack/config-hashes.sh}
+    file: ../db/extensions.txt
+  db_extra_roles:
+    name: clingrove_db_extra_roles_${CONFIG_HASH_DB_EXTRA_ROLES:?run scripts/stack/config-hashes.sh}
+    file: ../db/extra-roles.txt
+  db_initdb:
+    name: clingrove_db_initdb_${CONFIG_HASH_DB_INITDB:?run scripts/stack/config-hashes.sh}
+    file: ../db/initdb/10-bootstrap.sh
+  rabbitmq_conf:
+    name: clingrove_rabbitmq_conf_${CONFIG_HASH_RABBITMQ_CONF:?run scripts/stack/config-hashes.sh}
+    file: ../config/rabbitmq/rabbitmq.conf
+
+# All secrets are created beforehand on a manager (docker secret create); this file never
+# creates them. The list and what each holds: docs/production/stack.md.
+secrets:
+  postgres_password:
+    external: true
+  db_keycloak:
+    external: true
+  db_tenant_admin_owner:
+    external: true
+  db_tenant_admin_app:
+    external: true
+  db_tenant_admin_platform:
+    external: true
+  db_tenant_admin_registry:
+    external: true
+  db_patient_owner:
+    external: true
+  db_patient_app:
+    external: true
+  db_patient_platform:
+    external: true
+  db_scheduling_owner:
+    external: true
+  db_scheduling_app:
+    external: true
+  db_scheduling_platform:
+    external: true
+  db_clinical_owner:
+    external: true
+  db_clinical_app:
+    external: true
+  db_clinical_platform:
+    external: true
+  db_billing_owner:
+    external: true
+  db_billing_app:
+    external: true
+  db_billing_platform:
+    external: true
+  db_document_owner:
+    external: true
+  db_document_app:
+    external: true
+  db_document_platform:
+    external: true
+  db_notification_owner:
+    external: true
+  db_notification_app:
+    external: true
+  db_notification_platform:
+    external: true
+  db_audit_owner:
+    external: true
+  db_audit_app:
+    external: true
+  db_audit_platform:
+    external: true
+  db_reporting_owner:
+    external: true
+  db_reporting_app:
+    external: true
+  db_reporting_platform:
+    external: true
+  # Rendered RabbitMQ definitions (users with password hashes, vhost, permissions).
+  rabbitmq_definitions:
+    external: true
+  kc_admin:
+    external: true
+  kc_tenant_admin_client_secret:
+    external: true
+  kc_patient_client_secret:
+    external: true
+
+volumes:
+  clingrove_pgdata:
+    name: clingrove_pgdata
+  clingrove_rabbitmq:
+    name: clingrove_rabbitmq
+
+services:
+  postgres:
+    image: postgres:18.7
+    # Same server settings as compose.yml. log_statement must stay 'ddl': data values (PHI)
+    # must never reach the logs.
+    command:
+      - "postgres"
+      - "-c"
+      - "max_connections=200"
+      - "-c"
+      - "timezone=UTC"
+      - "-c"
+      - "log_timezone=UTC"
+      - "-c"
+      - "password_encryption=scram-sha-256"
+      - "-c"
+      - "log_statement=ddl"
+      - "-c"
+      - "log_connections=on"
+      - "-c"
+      - "log_disconnections=on"
+      - "-c"
+      - "log_line_prefix=%m [%p] db=%d user=%u app=%a "
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      # db/bootstrap.sh reads the role passwords from $SECRETS_DIR/db_<role>.
+      SECRETS_DIR: /run/secrets
+      TZ: UTC
+    # Same paths as the compose bind mounts: /clingrove-db (bootstrap and its lists) and
+    # docker-entrypoint-initdb.d (runs only on an empty volume).
+    configs:
+      - source: db_bootstrap
+        target: /clingrove-db/bootstrap.sh
+        mode: 0555
+      - source: db_services
+        target: /clingrove-db/services.txt
+        mode: 0444
+      - source: db_extensions
+        target: /clingrove-db/extensions.txt
+        mode: 0444
+      - source: db_extra_roles
+        target: /clingrove-db/extra-roles.txt
+        mode: 0444
+      - source: db_initdb
+        target: /docker-entrypoint-initdb.d/10-bootstrap.sh
+        mode: 0555
+    # postgres_password plus every db_* password the bootstrap sets: <svc>_owner|app|platform
+    # for each key in db/services.txt, the extra roles (db/extra-roles.txt) and keycloak.
+    secrets:
+      - postgres_password
+      - db_keycloak
+      - db_tenant_admin_owner
+      - db_tenant_admin_app
+      - db_tenant_admin_platform
+      - db_tenant_admin_registry
+      - db_patient_owner
+      - db_patient_app
+      - db_patient_platform
+      - db_scheduling_owner
+      - db_scheduling_app
+      - db_scheduling_platform
+      - db_clinical_owner
+      - db_clinical_app
+      - db_clinical_platform
+      - db_billing_owner
+      - db_billing_app
+      - db_billing_platform
+      - db_document_owner
+      - db_document_app
+      - db_document_platform
+      - db_notification_owner
+      - db_notification_app
+      - db_notification_platform
+      - db_audit_owner
+      - db_audit_app
+      - db_audit_platform
+      - db_reporting_owner
+      - db_reporting_app
+      - db_reporting_platform
+    volumes:
+      # postgres 18+: PGDATA is /var/lib/postgresql/18/docker; mount the parent.
+      - clingrove_pgdata:/var/lib/postgresql
+    networks:
+      - internal
+    healthcheck:
+      # Over TCP, not the socket: during initdb the entrypoint's temporary server answers
+      # on the socket only, so a socket check reports healthy before the real server is up.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 5s
+      retries: 10
+      start_period: 10s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+      resources:
+        limits:
+          memory: ${POSTGRES_MEMORY_LIMIT:-1g}
+
+  rabbitmq:
+    image: rabbitmq:4.4.1-management
+    # Node name is rabbit@<hostname>: keep it fixed so the volume is reused.
+    hostname: rabbitmq
+    environment:
+      TZ: UTC
+    configs:
+      - source: rabbitmq_conf
+        target: /etc/rabbitmq/rabbitmq.conf
+        mode: 0444
+    # Users, vhost 'clingrove' and permissions, imported on every boot (load_definitions in
+    # rabbitmq.conf). A secret, not a config: it holds password hashes.
+    secrets:
+      - source: rabbitmq_definitions
+        target: /etc/rabbitmq/definitions.json
+        mode: 0444
+    volumes:
+      - clingrove_rabbitmq:/var/lib/rabbitmq
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      retries: 10
+      start_period: 20s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+      resources:
+        limits:
+          memory: ${RABBITMQ_MEMORY_LIMIT:-512m}
+
+  keycloak:
+    # clingrove-keycloak image (pinned in deploy/images.env): Keycloak built with the
+    # Clingrove theme, KC_DB=postgres and health baked in. Its entrypoint reads db_keycloak
+    # and kc_admin from /run/secrets, then execs kc.sh.
+    image: ${KEYCLOAK_IMAGE:?KEYCLOAK_IMAGE is not set (load deploy/images.env)}
+    command: ["start", "--optimized"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_BOOTSTRAP_ADMIN_USERNAME: kcadmin
+      KC_HEALTH_ENABLED: "true"
+      # Public address (issuer of every token). Plain HTTP inside the cluster: TLS ends at
+      # the proxy, which sends X-Forwarded-* headers.
+      KC_HOSTNAME: ${AUTH_URL:?AUTH_URL is not set (load stack/env/<env>.env)}
+      KC_PROXY_HEADERS: xforwarded
+      KC_HTTP_ENABLED: "true"
+      # Other services call http://keycloak:8080 directly (token, certs, admin API).
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      TZ: UTC
+    secrets:
+      - db_keycloak
+      - kc_admin
+    networks:
+      - edge
+      - internal
+    healthcheck:
+      # The image has no curl: plain HTTP over bash /dev/tcp on the management port 9000.
+      test:
+        - "CMD"
+        - "bash"
+        - "-c"
+        - >-
+          exec 3<>/dev/tcp/localhost/9000 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q UP <&3
+      interval: 10s
+      retries: 20
+      start_period: 30s
+    deploy:
+      replicas: 1
+      # No depends_on in Swarm: until postgres answers, Keycloak exits and is restarted.
+      restart_policy:
+        condition: any
+        delay: 10s
+      resources:
+        limits:
+          memory: ${KEYCLOAK_MEMORY_LIMIT:-1g}
+
+  keycloak-config:
+    # clingrove-keycloak-config image (pinned in deploy/images.env): keycloak-config-cli with
+    # realm/base only baked in (no realm/dev, so no dev users or dev clients). Its entrypoint
+    # reads the secrets below and imports /config/base/*.yaml.
+    image: ${KEYCLOAK_CONFIG_IMAGE:?KEYCLOAK_CONFIG_IMAGE is not set (load deploy/images.env)}
+    environment:
+      # Never dev here: the entrypoint imports base only for any other value.
+      CLINGROVE_ENV: ${CLINGROVE_ENV:?CLINGROVE_ENV is not set (load stack/env/<env>.env)}
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_USER: kcadmin
+      # No depends_on in Swarm: config-cli itself waits until Keycloak answers before it
+      # imports. Longer than in compose: on a first deploy postgres runs the bootstrap and
+      # Keycloak creates its schema first.
+      KEYCLOAK_AVAILABILITYCHECK_ENABLED: "true"
+      KEYCLOAK_AVAILABILITYCHECK_TIMEOUT: ${KC_CONFIG_WAIT_TIMEOUT:-300s}
+      IMPORT_VARSUBSTITUTION_ENABLED: "true"
+      IMPORT_REMOTESTATE_ENABLED: "true"
+      IMPORT_MANAGED_CLIENT: no-delete
+      CLINGROVE_WEB_BASE_URL: ${APP_URL:?APP_URL is not set}
+      CLINGROVE_PLATFORM_BASE_URL: ${PLATFORM_URL:?PLATFORM_URL is not set}
+      # Realm SMTP (base/00-realm.yaml). Placeholders until real SMTP is chosen (D-05).
+      KC_SMTP_HOST: ${SMTP_HOST:?SMTP_HOST is not set}
+      KC_SMTP_PORT: ${SMTP_PORT:?SMTP_PORT is not set}
+      KC_SMTP_FROM: ${SMTP_FROM:?SMTP_FROM is not set}
+      KC_SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Clingrove}
+      KC_SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
+      KC_SMTP_AUTH: ${SMTP_AUTH:-false}
+      KC_SMTP_USER: ${SMTP_USER:-}
+      TZ: UTC
+    secrets:
+      - kc_admin
+      - kc_tenant_admin_client_secret
+      - kc_patient_client_secret
+    networks:
+      - internal
+    deploy:
+      replicas: 1
+      # One-shot: exit 0 ends it (the service then shows 0/1, complete). A failed import is
+      # retried at most 3 times.
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 3
+      resources:
+        limits:
+          memory: ${KEYCLOAK_CONFIG_MEMORY_LIMIT:-512m}

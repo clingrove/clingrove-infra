@@ -3,7 +3,7 @@
 COMPOSE     := docker compose
 COMPOSE_ALL := $(COMPOSE) --profile observability --profile apps
 COMPOSE_APPS := $(COMPOSE) --profile apps
-LINT_PATHS  := compose.yml .github/ $(wildcard config/)
+LINT_PATHS  := compose.yml .github/ $(wildcard config/) $(wildcard stack/)
 # Sibling repo with the realm files (keycloak-config mounts <dir>/realm).
 CLINGROVE_KEYCLOAK_DIR ?= ../clingrove-keycloak
 export CLINGROVE_KEYCLOAK_DIR
@@ -74,7 +74,7 @@ check-secrets: ## Fail if a secret from secrets.manifest is missing or empty
 config: ## Validate compose.yml
 	$(COMPOSE) config -q
 
-lint: ## Lint YAML (compose.yml, .github/, config/)
+lint: ## Lint YAML (compose.yml, .github/, config/, stack/)
 	yamllint -s $(LINT_PATHS)
 
 gitleaks: ## Scan git history for secrets (skipped if gitleaks is not installed)
