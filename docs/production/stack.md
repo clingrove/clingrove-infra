@@ -22,6 +22,7 @@ gateway), the web apps (CLG-251: web-clinic, web-platform, web-intake) and obser
 | `stack/stack.local.yml` | Local Swarm only (CLG-253), merged over `stack.yml`: ports with `mode: host` (gateway 8080, Keycloak 8180, Grafana 3000, Mailpit 8025), Grafana also on `edge`, both networks `attachable: true`, and Mailpit. How to run it: [Local Swarm run](local-run.md). |
 | `scripts/stack/check.sh` | `make stack-check`: checks both files without secrets or a daemon (see [Validation](#validation)). |
 | `scripts/stack/create-secrets.sh <env>` | Creates the Docker secrets of a staging or production Swarm with new values and an encrypted copy: [Secrets on a server](secrets.md). |
+| `scripts/stack/restore-secrets.sh <env>` | Creates them again from the encrypted copies: [Restoring the secrets](secrets.md#restoring-the-secrets). |
 
 The env files hold no secrets and no real host names. Paths in `stack.yml` are relative to
 `stack/` (`../db/bootstrap.sh`).

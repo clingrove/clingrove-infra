@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
-# Tests of scripts/stack/create-secrets.sh and the shared secret code (CLG-254).
+# Tests of scripts/stack/create-secrets.sh, scripts/stack/restore-secrets.sh (CLG-255) and the
+# shared secret code (CLG-254).
 #
 #   scripts/stack/test-create-secrets.sh           # offline: no Swarm, no age (make secrets-test, make ci)
 #   scripts/stack/test-create-secrets.sh --swarm   # offline + Swarm tests with env test (make secrets-test-swarm)
 #
 # Offline: manifest parsing (:key32, :dev), value formats, make init still creates the :dev
 # names (in a copy of the repo files), render-rabbitmq-definitions.sh --secrets-dir/--out-dir,
-# and every create-secrets.sh stop case that comes before age and Docker.
+# and every create-secrets.sh and restore-secrets.sh stop case that comes before age and Docker.
 # --swarm (needs age and a single-node Swarm manager on this machine): refuses to run while
 # the local stack is running or a clingrove.env=test secret exists. Uses a throwaway age key
 # pair in a temporary folder outside the repo. Checks the stop cases (each exits 1 and creates
 # nothing), a full run, a second run, a partial run, a failure and an interrupt in the middle,
-# and that no plain-text value is left on disk. Removes only secrets with the label
-# clingrove.env=test afterwards. Values are never printed.
+# and that no plain-text value is left on disk. Restore: create, remove, restore, comparing
+# the sha256 of every value as mounted in a container (postgres:18.7 job) before and after;
+# only some missing; wrong environment, wrong key, damaged copy, copy without environment,
+# conflicting copies, mismatched rabbitmq_definitions, an interrupt in the middle. Removes only
+# secrets with the label clingrove.env=test afterwards. Values and checksums are never printed.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -23,7 +27,7 @@ swarm=false
 case "${1:-}" in
   "") ;;
   --swarm) swarm=true ;;
-  -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown argument: $1" >&2; exit 1 ;;
 esac
 
@@ -122,6 +126,20 @@ expect_fail "stop: stack secret not in the manifest" "grafana_admin is not in" \
 sed 's/^grafana_admin$/grafana_admin:dev/' secrets.manifest >"$T/m-dev"
 expect_fail "stop: stack secret marked :dev" "grafana_admin is marked :dev" \
   env CLINGROVE_SECRETS_MANIFEST="$T/m-dev" "${cs[@]}" test --recipient "$R0" --out "$T"
+
+rs=(bash scripts/stack/restore-secrets.sh)
+: >"$T/id.txt"
+: >"$T/c.age"
+expect_fail "restore stop: no arguments" "give the environment" "${rs[@]}"
+expect_fail "restore stop: unknown environment" "unknown argument: dev" "${rs[@]}" dev --identity "$T/id.txt" --from "$T/c.age"
+expect_fail "restore stop: no --identity" "--identity <age private key file> is required" "${rs[@]}" test --from "$T/c.age"
+expect_fail "restore stop: no --from" "--from <file.age> is required" "${rs[@]}" test --identity "$T/id.txt"
+expect_fail "restore stop: identity does not exist" "is not a readable file" "${rs[@]}" test --identity "$T/none" --from "$T/c.age"
+expect_fail "restore stop: identity inside the repo" "inside this repo" "${rs[@]}" test --identity secrets.manifest --from "$T/c.age"
+expect_fail "restore stop: --from does not exist" "--from $T/none is not a readable" "${rs[@]}" test --identity "$T/id.txt" --from "$T/none"
+expect_fail "restore stop: --from is empty" "is not a readable, non-empty file" "${rs[@]}" test --identity "$T/id.txt" --from "$T/c.age"
+expect_fail "restore stop: stack secret not in the manifest" "grafana_admin is not in" \
+  env CLINGROVE_SECRETS_MANIFEST="$T/m-missing" "${rs[@]}" test --identity "$T/id.txt" --from "$T/c.age"
 
 if ! "$swarm"; then
   [ "$failed" -eq 0 ] || { echo "secrets-test: some checks failed" >&2; exit 1; }
@@ -262,9 +280,10 @@ check "full run: output names the copy" grep -qF "encrypted copy: $copy" "$T/out
 
 (umask 077 && mkdir "$T/dec")
 age -d -i "$T/keys/key.txt" "$copy" >"$T/dec.tar"
-check "copy: holds exactly the created names, no folder, no ./" \
-  [ "$(tar -tf "$T/dec.tar" | tr -d '\r' | sort)" = "$(sorted "${names[@]}")" ]
+check "copy: holds exactly the created names and clingrove.env, no folder, no ./" \
+  [ "$(tar -tf "$T/dec.tar" | tr -d '\r' | sort)" = "$(sorted "${names[@]}" clingrove.env)" ]
 tar -C "$T/dec" -xf "$T/dec.tar"
+check "copy: clingrove.env states the environment" [ "$(cat "$T/dec/clingrove.env")" = test ]
 rm -f "$T/dec.tar"
 ok=true
 for name in "${names[@]}"; do
@@ -308,8 +327,8 @@ run_cs test "${cs[@]}" "${args[@]}"
 newest="$OUT/$(copies | tail -n 1)"
 check "partial run: creates only the missing secret" \
   eval '[ "$code" -eq 0 ] && [ "$(test_names)" = "$(sorted "${names[@]}")" ] && [ "$(copies | wc -l)" -eq 2 ]'
-check "partial run: its copy holds only that secret" \
-  [ "$(age -d -i "$T/keys/key.txt" "$newest" | tar -tf - | tr -d '\r')" = grafana_admin ]
+check "partial run: its copy holds only that secret (and clingrove.env)" \
+  [ "$(age -d -i "$T/keys/key.txt" "$newest" | tar -tf - | tr -d '\r' | sort)" = "$(sorted clingrove.env grafana_admin)" ]
 
 docker secret rm mq_patient >/dev/null
 stop_case "stop: an mq_* is missing" "missing: mq_patient" test "${cs[@]}" "${args[@]}"
@@ -330,6 +349,121 @@ remove_test_secrets
 run_cs test env PATH="$T/fakedocker:$PATH" FAKE_CREATE_NAME="$third" FAKE_CREATE_MODE=interrupt "${cs[@]}" "${args[@]}"
 check "interrupt: exit 1, says interrupted" eval '[ "$code" -eq 1 ] && grep -q "interrupted" "$T/out"'
 check "interrupt: no plain-text work folder left" [ -z "$(leftovers)" ]
+
+# --- Restore (CLG-255) --------------------------------------------------------------------
+
+rs=(bash scripts/stack/restore-secrets.sh)
+OUT2=$T/copies2
+mkdir "$OUT2" "$T/craft"
+(umask 077 && age-keygen -o "$T/keys/other.txt" 2>/dev/null)
+copies2() { ls "$OUT2" | sort; }
+
+# mounted_sums <file>: sha256 of every secret of stack.yml as a container sees it under
+# /run/secrets, written to <file> (never printed). A one-shot Swarm job on postgres:18.7.
+mounted_sums() {
+  local svc=clingrove-secrets-test-sums name state i
+  local args=()
+  while read -r name; do args+=(--secret "$name"); done < <(stack_secret_names)
+  docker service rm "$svc" >/dev/null 2>&1 || true
+  MSYS_NO_PATHCONV=1 docker service create -d --name "$svc" --mode replicated-job --restart-condition none \
+    --label clingrove.env=test "${args[@]}" postgres:18.7 sh -c 'cd /run/secrets && sha256sum *' >/dev/null
+  state=
+  for i in $(seq 1 60); do
+    state=$(docker service ps --format '{{.CurrentState}}' "$svc" 2>/dev/null | tr -d '\r' | head -n 1)
+    case "$state" in Complete*|Failed*|Rejected*) break ;; esac
+    sleep 2
+  done
+  docker service logs --raw "$svc" 2>/dev/null | tr -d '\r' | grep -E '^[0-9a-f]{64}  ' | sort >"$1" || true
+  docker service rm "$svc" >/dev/null
+  case "$state" in Complete*) ;; *) echo "secrets-test: checksum job ended as '$state'" >&2 ;; esac
+}
+
+# craft <file> <env or ""> <name=source file>...: an encrypted copy made by hand for the stop cases.
+craft() {
+  local target=$1 env=$2 pair
+  shift 2
+  rm -rf "$T/craft"/*
+  [ -z "$env" ] || printf '%s' "$env" >"$T/craft/clingrove.env"
+  for pair in "$@"; do cp "${pair#*=}" "$T/craft/${pair%%=*}"; done
+  (cd "$T/craft" && tar -cf - *) | age -r "$R" >"$target"
+}
+
+remove_test_secrets
+run_cs test "${cs[@]}" test --recipient "$R" --out "$OUT2"
+F="$OUT2/$(copies2 | head -n 1)"
+[ "$code" -eq 0 ] && [ -f "$F" ] || die "restore tests: create-secrets.sh failed; see the FAIL lines above"
+mounted_sums "$T/sums-before"
+check "restore: checksums of every mounted secret of stack.yml taken" \
+  [ "$(wc -l <"$T/sums-before")" -eq "$(stack_secret_names | wc -l)" ]
+
+remove_test_secrets
+run_cs test "${rs[@]}" test --identity "$T/keys/key.txt" --from "$F"
+check "restore all: exit 0, every name created, nothing missing" \
+  eval '[ "$code" -eq 0 ] && grep -q "created (${#names[@]}):" "$T/out" && grep -q "kept, not compared (0)" "$T/out" && grep -q "stack.yml still misses: none" "$T/out"'
+check "restore all: every name exists with label test" [ "$(test_names)" = "$(sorted "${names[@]}")" ]
+check "restore all: no plain-text work folder left" [ -z "$(leftovers)" ]
+mounted_sums "$T/sums-after"
+check "restore all: mounted values equal the ones before (sha256)" cmp -s "$T/sums-before" "$T/sums-after"
+
+before=$(snapshot)
+run_cs "" "${rs[@]}" test --identity "$T/keys/key.txt" --from "$F"
+check "restore again: exit 0, nothing created, all kept, not compared" \
+  eval '[ "$code" -eq 0 ] && grep -q "nothing to create" "$T/out" && grep -q "kept, not compared (${#names[@]})" "$T/out" && [ "$before" = "$(snapshot)" ]'
+
+docker secret rm grafana_admin mq_patient patient_field_key >/dev/null
+run_cs test "${rs[@]}" test --identity "$T/keys/key.txt" --from "$F"
+check "restore some: creates only the missing ones, keeps the rest" \
+  eval '[ "$code" -eq 0 ] && grep -q "created (3):" "$T/out" && grep -q "kept, not compared ($((${#names[@]} - 3)))" "$T/out" && [ "$(test_names)" = "$(sorted "${names[@]}")" ]'
+mounted_sums "$T/sums-after"
+check "restore some: mounted values equal the ones before (sha256)" cmp -s "$T/sums-before" "$T/sums-after"
+
+docker secret rm grafana_admin >/dev/null
+stop_case "restore stop: wrong environment" "is a copy of 'test', not 'staging'" staging \
+  "${rs[@]}" staging --identity "$T/keys/key.txt" --from "$F"
+stop_case "restore stop: wrong key" "cannot decrypt" test "${rs[@]}" test --identity "$T/keys/other.txt" --from "$F"
+cp "$F" "$T/damaged.age"
+printf 'X' | dd of="$T/damaged.age" bs=1 seek=$(($(size "$F") / 2)) conv=notrunc 2>/dev/null
+stop_case "restore stop: damaged copy" "cannot decrypt" test "${rs[@]}" test --identity "$T/keys/key.txt" --from "$T/damaged.age"
+head -c 200 "$F" >"$T/cut.age"
+stop_case "restore stop: cut-off copy" "cannot decrypt" test "${rs[@]}" test --identity "$T/keys/key.txt" --from "$T/cut.age"
+
+(umask 077 && mkdir "$T/decF")
+age -d -i "$T/keys/key.txt" "$F" | tar -C "$T/decF" -xf -
+secrets_gen_value password >"$T/decF/new_password"
+craft "$T/noenv.age" "" grafana_admin="$T/decF/grafana_admin"
+stop_case "restore stop: copy without environment" "does not state its environment" test \
+  "${rs[@]}" test --identity "$T/keys/key.txt" --from "$T/noenv.age"
+craft "$T/dev.age" test kc_dev_user_password="$T/decF/new_password"
+stop_case "restore stop: name that is not a server secret" "not a server secret" test \
+  "${rs[@]}" test --identity "$T/keys/key.txt" --from "$T/dev.age"
+craft "$T/other.age" test grafana_admin="$T/decF/new_password"
+stop_case "restore stop: two copies with different values for one name" "grafana_admin differs between" test \
+  "${rs[@]}" test --identity "$T/keys/key.txt" --from "$F" --from "$T/other.age"
+craft "$T/mq.age" test mq_admin="$T/decF/new_password" rabbitmq_definitions="$T/decF/rabbitmq_definitions"
+stop_case "restore stop: rabbitmq_definitions from another run" "does not match mq_admin" test \
+  "${rs[@]}" test --identity "$T/keys/key.txt" --from "$T/mq.age"
+craft "$T/staging.age" staging grafana_admin="$T/decF/grafana_admin"
+stop_case "restore stop: existing secrets with another label" "without the label clingrove.env=staging" staging \
+  "${rs[@]}" staging --identity "$T/keys/key.txt" --from "$T/staging.age"
+craft "$T/same.age" test grafana_admin="$T/decF/grafana_admin"
+rm -rf "$T/decF"
+run_cs test "${rs[@]}" test --identity "$T/keys/key.txt" --from "$F" --from "$T/same.age"
+check "restore: two copies with the same value for a name are fine" \
+  eval '[ "$code" -eq 0 ] && grep -q "created (1): grafana_admin$" "$T/out"'
+
+remove_test_secrets
+run_cs test env PATH="$T/fakedocker:$PATH" FAKE_CREATE_NAME="$third" FAKE_CREATE_MODE=interrupt \
+  "${rs[@]}" test --identity "$T/keys/key.txt" --from "$F"
+check "restore interrupted: exit 1, says interrupted, names the created ones" \
+  eval '[ "$code" -eq 1 ] && grep -q "interrupted" "$T/out" && grep -qF "created before the stop: ${names[0]} ${names[1]} (run again" "$T/out"'
+check "restore interrupted: only the secrets before it exist" [ "$(test_names)" = "$(sorted "${names[0]}" "${names[1]}")" ]
+check "restore interrupted: no plain-text work folder left" [ -z "$(leftovers)" ]
+run_cs test "${rs[@]}" test --identity "$T/keys/key.txt" --from "$F"
+check "restore after the interrupt: creates the rest, keeps the two" \
+  eval '[ "$code" -eq 0 ] && grep -q "created ($((${#names[@]} - 2))):" "$T/out" && grep -q "kept, not compared (2)" "$T/out"'
+mounted_sums "$T/sums-after"
+check "restore after the interrupt: mounted values equal the ones before (sha256)" cmp -s "$T/sums-before" "$T/sums-after"
+check "restore: no plain-text value left outside the encrypted copies" [ -z "$(leftovers)" ]
 
 remove_test_secrets
 check "cleanup: no clingrove.env=test secret left" [ -z "$(test_names)" ]
