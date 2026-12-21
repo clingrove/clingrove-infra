@@ -1,5 +1,5 @@
 # Production stack (Docker Swarm, HLD-001 §11): data and identity (CLG-249), services and
-# gateway (CLG-250).
+# gateway (CLG-250), web apps (CLG-251).
 # compose.yml stays the dev stack. Deploy with docker stack deploy; how the variables are
 # loaded and how config hashes work: docs/production/stack.md.
 #
@@ -49,6 +49,14 @@ configs:
   rabbitmq_conf:
     name: clingrove_rabbitmq_conf_${CONFIG_HASH_RABBITMQ_CONF:?run scripts/stack/config-hashes.sh}
     file: ../config/rabbitmq/rabbitmq.conf
+  # Web runtime config per environment: run scripts/stack/render-web-config.sh <env> first
+  # (generated/ is gitignored).
+  web_clinic_config:
+    name: clingrove_web_clinic_config_${CONFIG_HASH_WEB_CLINIC_CONFIG:?run render-web-config.sh <env>, then config-hashes.sh}
+    file: ../generated/web/clinic.config.json
+  web_platform_config:
+    name: clingrove_web_platform_config_${CONFIG_HASH_WEB_PLATFORM_CONFIG:?run render-web-config.sh <env>, then config-hashes.sh}
+    file: ../generated/web/platform.config.json
 
 # All secrets are created beforehand on a manager (docker secret create); this file never
 # creates them. The list and what each holds: docs/production/stack.md.
@@ -512,8 +520,7 @@ services:
       GATEWAY_HOST_APP: ${APP_HOST:?APP_HOST is not set (load stack/env/<env>.env)}
       GATEWAY_HOST_PLATFORM: ${PLATFORM_HOST:?PLATFORM_HOST is not set (load stack/env/<env>.env)}
       GATEWAY_HOST_INTAKE: ${INTAKE_HOST:?INTAKE_HOST is not set (load stack/env/<env>.env)}
-      # Upstreams: fixed service addresses, not overridable (no IDE mode in the stack). The
-      # web services come in the next task.
+      # Upstreams: fixed service addresses, not overridable (no IDE mode in the stack).
       TENANT_ADMIN_URI: http://tenant-admin:8080
       PATIENT_URI: http://patient:8080
       WEB_CLINIC_URI: http://web-clinic:8080
@@ -551,3 +558,91 @@ services:
       resources:
         limits:
           memory: ${GATEWAY_MEMORY_LIMIT:-512m}
+
+  web-clinic:
+    # Clinic app (nginx on 8080), reached only through the gateway at http://web-clinic:8080.
+    image: ${WEB_CLINIC_IMAGE:?WEB_CLINIC_IMAGE is not set (load deploy/images.env)}
+    environment:
+      TZ: UTC
+    # Runtime config (Keycloak authority, client, redirect URLs) for this environment,
+    # rendered by scripts/stack/render-web-config.sh. No secrets: browsers read it.
+    configs:
+      - source: web_clinic_config
+        target: /usr/share/nginx/html/assets/config.json
+        mode: 0444
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/ || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 10s
+      update_config:
+        order: stop-first
+        failure_action: rollback
+      resources:
+        limits:
+          memory: ${WEB_CLINIC_MEMORY_LIMIT:-128m}
+
+  web-platform:
+    # Platform app (nginx on 8080), reached only through the gateway at http://web-platform:8080.
+    image: ${WEB_PLATFORM_IMAGE:?WEB_PLATFORM_IMAGE is not set (load deploy/images.env)}
+    environment:
+      TZ: UTC
+    # Runtime config (Keycloak authority, client, redirect URLs) for this environment,
+    # rendered by scripts/stack/render-web-config.sh. No secrets: browsers read it.
+    configs:
+      - source: web_platform_config
+        target: /usr/share/nginx/html/assets/config.json
+        mode: 0444
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/ || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 10s
+      update_config:
+        order: stop-first
+        failure_action: rollback
+      resources:
+        limits:
+          memory: ${WEB_PLATFORM_MEMORY_LIMIT:-128m}
+
+  web-intake:
+    # Patient intake app (nginx on 8080), reached only through the gateway at
+    # http://web-intake:8080. It has no assets/config.json (no login).
+    image: ${WEB_INTAKE_IMAGE:?WEB_INTAKE_IMAGE is not set (load deploy/images.env)}
+    environment:
+      TZ: UTC
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/ || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 10s
+      update_config:
+        order: stop-first
+        failure_action: rollback
+      resources:
+        limits:
+          memory: ${WEB_INTAKE_MEMORY_LIMIT:-128m}
