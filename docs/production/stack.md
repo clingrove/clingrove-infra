@@ -7,6 +7,9 @@ gateway), the web apps (CLG-251: web-clinic, web-platform, web-intake) and obser
 (CLG-252: loki, alloy, grafana).
 `compose.yml` stays the dev stack and is not used by Swarm.
 
+In staging and production, Caddy with HTTPS runs in front of it (CLG-257): see
+[Reverse proxy](proxy.md).
+
 ## Files
 
 | File | What it is |
@@ -20,7 +23,9 @@ gateway), the web apps (CLG-251: web-clinic, web-platform, web-intake) and obser
 | `scripts/stack/render-web-config.sh <env>` | Fills the templates from `stack/env/<env>.env` into `generated/web/clinic.config.json` and `generated/web/platform.config.json` (see [Web runtime config](#web-runtime-config)). |
 | `scripts/stack/config-hashes.sh` | Prints `CONFIG_HASH_*=<hash>` for every file used as a Swarm config (see [Config hashes](#config-hashes)). |
 | `stack/stack.local.yml` | Local Swarm only (CLG-253), merged over `stack.yml`: ports with `mode: host` (gateway 8080, Keycloak 8180, Grafana 3000, Mailpit 8025), Grafana also on `edge`, both networks `attachable: true`, and Mailpit. How to run it: [Local Swarm run](local-run.md). |
-| `scripts/stack/check.sh` | `make stack-check`: checks both files without secrets or a daemon (see [Validation](#validation)). |
+| `stack/stack.proxy.yml` | Staging and production (CLG-257), merged over `stack.yml`: Caddy on ports 80 and 443, a fixed subnet for `edge`, and the gateway and Keycloak trusting that subnet. See [Reverse proxy](proxy.md). |
+| `config/caddy/Caddyfile` | Caddy's configuration, a Swarm config of `stack.proxy.yml`. |
+| `scripts/stack/check.sh` | `make stack-check`: checks the three stack files without secrets or a daemon (see [Validation](#validation)). |
 | `scripts/stack/create-secrets.sh <env>` | Creates the Docker secrets of a staging or production Swarm with new values and an encrypted copy: [Secrets on a server](secrets.md). |
 | `scripts/stack/restore-secrets.sh <env>` | Creates them again from the encrypted copies: [Restoring the secrets](secrets.md#restoring-the-secrets). |
 
@@ -47,6 +52,9 @@ set +a
 docker compose -f stack/stack.yml config -q      # check the file and the variables
 docker stack deploy -c stack/stack.yml clingrove # on a Swarm manager, secrets created first
 ```
+
+Staging and production add `-f` / `-c stack/stack.proxy.yml` to the last two commands:
+[Deploying with the proxy](proxy.md#deploying-with-the-proxy).
 
 Every required variable is written `${VAR:?message}`: a missing one stops `config` and
 `deploy` with that message instead of deploying an empty value. The message must not contain
@@ -78,7 +86,8 @@ From `stack/env/<env>.env`:
 | `AUTH_URL` | yes | keycloak, tenant-admin, patient, clingrove-ocr, gateway, web configs | Keycloak's public address, `KC_HOSTNAME`: the issuer of every token. The services check it as `KC_ISSUER_URI=${AUTH_URL}/realms/clingrove`; the gateway also allows it in its Content-Security-Policy (`CSP_AUTH_ORIGIN`), without which browsers block login outside the laptop. The web apps' `authority` is `${AUTH_URL}/realms/clingrove`. |
 | `HSTS_ENABLED` | yes | gateway | `CLINGROVE_GATEWAY_HSTS_ENABLED`. `false` locally (no TLS), `true` in staging and production. |
 | `PLATFORM_ALLOWED_CIDRS` | yes, non-empty | gateway | Networks allowed on the platform host. Local: loopback plus Docker ranges. Staging/production: the real admin networks only, never Docker ranges (the example `192.0.2.0/24` is a placeholder). |
-| `PLATFORM_TRUSTED_PROXIES` | yes, non-empty | gateway | Proxies whose `X-Forwarded-For` the gateway trusts: only the proxy's own address. Local: `127.0.0.1/32` (no proxy yet). |
+| `PLATFORM_TRUSTED_PROXIES` | yes, non-empty | gateway | Proxies whose `X-Forwarded-For` the gateway trusts, for the platform allow-list and the rate limits. Staging/production: the same value as `EDGE_SUBNET`. Local: `127.0.0.1/32` (no proxy). |
+| `AUTH_HOST`, `TLS_MODE`, `ACME_EMAIL`, `KEYCLOAK_ADMIN_CIDRS`, `EDGE_SUBNET` | with `stack.proxy.yml` | caddy, gateway, keycloak | See [Reverse proxy: Variables](proxy.md#variables). |
 | `SMTP_HOST` | yes | keycloak-config | Realm SMTP host (`KC_SMTP_HOST`). Placeholder until real SMTP is chosen (D-05). |
 | `SMTP_PORT` | yes | keycloak-config | `KC_SMTP_PORT`. |
 | `SMTP_FROM` | yes | keycloak-config | `KC_SMTP_FROM`. |
@@ -100,6 +109,7 @@ From `stack/env/<env>.env`:
 | `LOKI_MEMORY_LIMIT` | no (`512m`) | loki | Memory limit. |
 | `ALLOY_MEMORY_LIMIT` | no (`256m`) | alloy | Memory limit, per node (one task on every node). |
 | `GRAFANA_MEMORY_LIMIT` | no (`512m`) | grafana | Memory limit. |
+| `CADDY_MEMORY_LIMIT` | no (`128m`) | caddy (`stack.proxy.yml`) | Memory limit. |
 | `KC_CONFIG_WAIT_TIMEOUT` | no (`300s`) | keycloak-config | How long config-cli waits for Keycloak before it gives up. |
 
 Local values: `app.localhost`, `platform.localhost`, `intake.localhost`, URLs
@@ -118,11 +128,13 @@ From `scripts/stack/config-hashes.sh`: `CONFIG_HASH_DB_BOOTSTRAP`, `CONFIG_HASH_
 `CONFIG_HASH_DB_EXTENSIONS`, `CONFIG_HASH_DB_EXTRA_ROLES`, `CONFIG_HASH_DB_INITDB`,
 `CONFIG_HASH_RABBITMQ_CONF`, `CONFIG_HASH_WEB_CLINIC_CONFIG`, `CONFIG_HASH_WEB_PLATFORM_CONFIG`,
 `CONFIG_HASH_LOKI_CONFIG`, `CONFIG_HASH_ALLOY_CONFIG`, `CONFIG_HASH_GRAFANA_DATASOURCE`,
-`CONFIG_HASH_GRAFANA_DASHBOARDS`, `CONFIG_HASH_GRAFANA_DASHBOARD_LOGS` (all required).
+`CONFIG_HASH_GRAFANA_DASHBOARDS`, `CONFIG_HASH_GRAFANA_DASHBOARD_LOGS` (all required) and, for `stack.proxy.yml`,
+`CONFIG_HASH_CADDYFILE`.
 
 `APP_URL`, `PLATFORM_URL` and `AUTH_URL` reach the web apps only through
 `scripts/stack/render-web-config.sh`, which reads them from the env file itself (never from
-the shell). Each must be `http(s)://host[:port]` with no path and no trailing slash.
+the shell). Each must be `http(s)://host[:port]` with no path and no trailing slash. The script also stops
+if `AUTH_HOST` is set and is not the host of `AUTH_URL`.
 
 ## Services
 
@@ -136,6 +148,7 @@ the shell). Each must be `http(s)://host[:port]` with no path and no trailing sl
 | patient | `${PATIENT_IMAGE}` | internal | 1g | any, 10s delay |
 | clingrove-ocr | `${OCR_IMAGE}` | internal | 2g | any, 10s delay |
 | gateway | `${GATEWAY_IMAGE}` | edge, internal | 512m | any, 10s delay |
+| caddy (`stack.proxy.yml` only) | `caddy:2.11.9`, pinned by digest | edge | 128m | any, 10s delay |
 | web-clinic | `${WEB_CLINIC_IMAGE}` | internal | 128m | any, 10s delay |
 | web-platform | `${WEB_PLATFORM_IMAGE}` | internal | 128m | any, 10s delay |
 | web-intake | `${WEB_INTAKE_IMAGE}` | internal | 128m | any, 10s delay |
@@ -223,10 +236,11 @@ kept, with longer start periods for postgres (180s), keycloak, tenant-admin and 
 
 | Network | Driver | Members | Notes |
 |---|---|---|---|
-| `edge` | overlay | keycloak, gateway | Side a proxy or the outside reaches. |
+| `edge` | overlay (fixed subnet `EDGE_SUBNET` with `stack.proxy.yml`) | keycloak, gateway, caddy (`stack.proxy.yml`) | Side a proxy or the outside reaches. |
 | `internal` | overlay, `internal: true` | postgres, rabbitmq, keycloak, keycloak-config, tenant-admin, patient, clingrove-ocr, gateway, web-clinic, web-platform, web-intake, loki, alloy, grafana | No route out of the cluster. |
 
-No port is published. `stack/stack.local.yml` adds 8080 (gateway), 8180 (Keycloak), 3000
+No port is published. `stack/stack.proxy.yml` adds 80 and 443 (caddy only) with `mode: host`.
+`stack/stack.local.yml` adds 8080 (gateway), 8180 (Keycloak), 3000
 (Grafana, which joins `edge` for it) and 8025 (Mailpit) with `mode: host`, and makes both
 networks `attachable: true` for the smoke tests; it repeats the full network definitions so
 `internal` stays `internal: true` (checked by `make stack-check`).
@@ -240,6 +254,7 @@ networks `attachable: true` for the smoke tests; it repeats the full network def
 | `clingrove_stack_loki` | loki | Stored logs (7 days). |
 | `clingrove_stack_alloy` | alloy | Alloy's reading positions, one volume per node (global service). |
 | `clingrove_stack_grafana` | grafana | Grafana's database (users, the admin password set at first start). |
+| `clingrove_stack_caddy` | caddy (`stack.proxy.yml`) | Certificates, their private keys and the Let's Encrypt account ([Reverse proxy](proxy.md#where-certificates-are-stored)). |
 
 Every volume has its own `clingrove_stack_*` name, never a dev one (`clingrove_pgdata`,
 `clingrove_rabbitmq`, `clingrove_loki`, ...), so a local Swarm never opens the dev database or
@@ -257,6 +272,7 @@ shares data with the dev stack. `make stack-reset-local` deletes only `clingrove
 | `grafana_datasource` | grafana | `config/grafana/provisioning/datasources/loki.yaml` | `/etc/grafana/provisioning/datasources/loki.yaml` |
 | `grafana_dashboards` | grafana | `config/grafana/provisioning/dashboards/clingrove.yaml` | `/etc/grafana/provisioning/dashboards/clingrove.yaml` |
 | `grafana_dashboard_logs` | grafana | `config/grafana/dashboards/logs-by-service.json` | `/etc/grafana/dashboards/logs-by-service.json` |
+| `caddyfile` (`stack.proxy.yml`) | caddy | `config/caddy/Caddyfile` | `/etc/caddy/Caddyfile` |
 
 Each name is `clingrove_<config>_${CONFIG_HASH_<CONFIG>}` (see [Config hashes](#config-hashes)).
 
@@ -313,7 +329,8 @@ changes the hash). `.gitattributes` keeps them LF on checkout; the script stops 
 on a file with CRLF. Configs: `db/bootstrap.sh`, `db/services.txt`, `db/extensions.txt`,
 `db/extra-roles.txt`, `db/initdb/10-bootstrap.sh`, `config/rabbitmq/rabbitmq.conf`,
 `generated/web/clinic.config.json`, `generated/web/platform.config.json`, `config/loki/loki.yaml`,
-`config/alloy/config.alloy` and the three Grafana files under `config/grafana/`. A new
+`config/alloy/config.alloy`, the three Grafana files under `config/grafana/` and
+`config/caddy/Caddyfile`. A new
 config needs a line in the script and a `CONFIG_HASH_*` variable in `stack.yml`.
 
 The two web configs are generated, not committed: if one is missing, the script says to run
@@ -346,10 +363,13 @@ pick up a new config on the next load.
 
 - `make stack-check` (`scripts/stack/check.sh`, also in `make ci` and the CI job `stack-check`):
   renders the local web config, hashes, loads `local.env`, `images.env` and the hashes, runs
-  `docker compose config -q` for `stack.yml` alone and with `stack.local.yml` (and
+  `docker compose config -q` for `stack.yml` alone, with `stack.local.yml` and with `stack.proxy.yml` (and
   `docker stack config` when the CLI has it), and fails if `stack.yml` publishes a port, if any
   service but alloy mounts the Docker socket, if a `ghcr.io/clingrove` image has no `@sha256`
-  digest, or if `internal` is not `internal: true` in either result.
+  digest, or if `internal` is not `internal: true` in any result. With `stack.proxy.yml` it also
+  fails if anything but caddy publishes a port, if caddy publishes other ports than 80 and 443,
+  if its image has no digest, or if the gateway and Keycloak do not trust exactly the subnet of
+  `edge`.
 - `docker compose -f stack/stack.yml config -q` with the three sources loaded.
 - `scripts/stack/render-web-config.sh <env>` first: `config -q` fails on a missing
   `CONFIG_HASH_WEB_*` otherwise.
@@ -391,15 +411,11 @@ keycloak-config is a one-shot task (512m limit) and is not running at that point
   it out (managed or VM-based primary and replica; the stack then drops the postgres service,
   and the bootstrap runs against the external server). Until then, a multi-node Swarm needs a
   placement constraint for postgres and rabbitmq so their volumes stay on one node.
-- **Rate limits behind a proxy.** The gateway's anonymous rate limit keys on the connection
-  address. Behind a proxy that is the proxy's address, so all anonymous visitors share one
-  limit. Needs a gateway change (key on the client address from trusted proxies) before
-  staging.
 - **Admin permissions for tenant-admin (staging).** tenant-admin needs the admin permissions
   that `clingrove-keycloak/scripts/apply-admin-permissions.sh` sets after keycloak-config has
   run. The local run (`make stack-up-local`) runs it from the laptop against
   http://127.0.0.1:8180. For staging it is still open how and where it runs (Keycloak's admin
-  API is not published there).
+  API answers only `KEYCLOAK_ADMIN_CIDRS` there, see [Reverse proxy](proxy.md)).
 - **Migrations and replicas.** Flyway runs at service startup and each service has one
   replica. HLD-001 §11 asks for a one-off migration task and two or more replicas per service.
 - **Loki storage (D-06).** Loki stores logs on its volume, on one node's disk. HLD-001 §8.4

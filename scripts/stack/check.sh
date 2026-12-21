@@ -6,13 +6,18 @@
 #
 # 1. Renders the local web config, computes the config hashes and loads stack/env/local.env,
 #    deploy/images.env and the hashes (scripts/stack/lib.sh).
-# 2. docker compose config -q for stack/stack.yml alone and for stack.yml + stack.local.yml,
-#    and docker stack config for both when the docker CLI has it (Docker 25+).
+# 2. docker compose config -q for stack/stack.yml alone, for stack.yml + stack.local.yml and for
+#    stack.yml + stack.proxy.yml, and docker stack config for the same when the docker CLI has
+#    it (Docker 25+).
 # 3. Fails if stack.yml publishes a port, if a service other than alloy mounts the Docker
 #    socket, if a ghcr.io/clingrove image has no @sha256 digest, or if the network internal is
-#    not internal: true, in either result, or if a ${VAR:?message} message has a hyphen.
+#    not internal: true, in any result, or if a ${VAR:?message} message has a hyphen.
 # 4. Fails if a secret of stack.yml is neither a non-dev name of secrets.manifest nor
 #    rabbitmq_definitions, so scripts/stack/create-secrets.sh can create it (CLG-254).
+# 5. With stack.proxy.yml (CLG-257): fails unless caddy alone publishes ports, exactly 80 and 443
+#    (tcp, mode host), its image has a digest, it is only on edge without secrets, and the gateway
+#    and Keycloak trust exactly the subnet of edge. Fails if AUTH_HOST is not the host of AUTH_URL
+#    or PLATFORM_TRUSTED_PROXIES is not EDGE_SUBNET in the env files.
 # Prints PASS or FAIL per check; exit 1 if any fails.
 set -euo pipefail
 
@@ -22,7 +27,7 @@ cd "$(dirname "$0")/../.."
 
 case "${1:-}" in
   "") ;;
-  -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown argument: $1" >&2; exit 1 ;;
 esac
 
@@ -40,6 +45,7 @@ pass "local env, image pins and config hashes loaded"
 # ports and the socket path, so that does not matter.
 alone_json=""
 merged_json=""
+proxy_json=""
 if docker compose -f "$STACK_FILE" config -q; then
   pass "docker compose config -q: $STACK_FILE"
   alone_json=$(docker compose -f "$STACK_FILE" config --format json)
@@ -51,6 +57,12 @@ if docker compose -f "$STACK_FILE" -f "$STACK_LOCAL_FILE" config -q; then
   merged_json=$(docker compose -f "$STACK_FILE" -f "$STACK_LOCAL_FILE" config --format json)
 else
   fail "docker compose config -q: $STACK_FILE + $STACK_LOCAL_FILE"
+fi
+if docker compose -f "$STACK_FILE" -f "$STACK_PROXY_FILE" config -q; then
+  pass "docker compose config -q: $STACK_FILE + $STACK_PROXY_FILE"
+  proxy_json=$(docker compose -f "$STACK_FILE" -f "$STACK_PROXY_FILE" config --format json)
+else
+  fail "docker compose config -q: $STACK_FILE + $STACK_PROXY_FILE"
 fi
 
 # docker stack config exists from Docker 25 on; older CLIs only get the compose checks.
@@ -65,20 +77,25 @@ if docker stack --help 2>/dev/null | grep -qE '^[[:space:]]+config[[:space:]]'; 
   else
     fail "docker stack config: $STACK_FILE + $STACK_LOCAL_FILE"
   fi
+  if docker stack config -c "$STACK_FILE" -c "$STACK_PROXY_FILE" >/dev/null; then
+    pass "docker stack config: $STACK_FILE + $STACK_PROXY_FILE"
+  else
+    fail "docker stack config: $STACK_FILE + $STACK_PROXY_FILE"
+  fi
 else
   echo "stack-check: SKIP docker stack config (not in this docker CLI; Docker 25+ has it)"
 fi
 
 # Old docker stack deploy (before Docker 23) reads ${VAR:?a-b} as a default value (it splits at
 # the first hyphen) and deploys the message instead of failing: no hyphen in such messages.
-bad=$(grep -nE '^[^#]*\$\{[A-Za-z_][A-Za-z0-9_]*:?\?[^}]*-[^}]*\}' "$STACK_FILE" "$STACK_LOCAL_FILE" | cut -d: -f1,2 || true)
+bad=$(grep -nE '^[^#]*\$\{[A-Za-z_][A-Za-z0-9_]*:?\?[^}]*-[^}]*\}' "$STACK_FILE" "$STACK_LOCAL_FILE" "$STACK_PROXY_FILE" | cut -d: -f1,2 || true)
 if [ -z "$bad" ]; then
   pass "no \${VAR:?message} with a hyphen in the message"
 else
   fail "\${VAR:?message} with a hyphen (old docker stack deploy reads it as a default): $(echo $bad)"
 fi
 
-# rules <label> <json>: the rules that hold for both results.
+# rules <label> <json>: the rules that hold for every result.
 rules() {
   local label=$1 json=$2 bad
   [ -n "$json" ] || return 0
@@ -130,6 +147,60 @@ else
   pass "every secret of $STACK_FILE is a non-dev name of secrets.manifest or rabbitmq_definitions"
 fi
 rules "$STACK_FILE + $STACK_LOCAL_FILE" "$merged_json"
+rules "$STACK_FILE + $STACK_PROXY_FILE" "$proxy_json"
+
+# Reverse proxy (CLG-257).
+if [ -n "$proxy_json" ]; then
+  label="$STACK_FILE + $STACK_PROXY_FILE"
+  ports=$(jq -r '[.services | to_entries[] | .key as $s | .value.ports[]?
+      | "\($s):\(.published):\(.target):\(.protocol):\(.mode)"] | sort | join(" ")' <<<"$proxy_json")
+  if [ "$ports" = "caddy:443:443:tcp:host caddy:80:80:tcp:host" ]; then
+    pass "$label: only caddy publishes ports, 80 and 443 (tcp, mode host)"
+  else
+    fail "$label: published ports must be caddy 80 and 443 (tcp, mode host) only, got: ${ports:-none}"
+  fi
+
+  image=$(jq -r '.services.caddy.image // ""' <<<"$proxy_json")
+  if [[ "$image" =~ ^caddy:[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$ ]]; then
+    pass "$label: caddy image is an exact version with a digest"
+  else
+    fail "$label: caddy image must be caddy:X.Y.Z@sha256:<digest>, got: ${image:-none}"
+  fi
+
+  if jq -e '.services.caddy | ((.networks | keys) == ["edge"]) and ((.secrets // []) | length == 0)' >/dev/null <<<"$proxy_json"; then
+    pass "$label: caddy is only on edge and has no secrets"
+  else
+    fail "$label: caddy must be on edge only, without secrets"
+  fi
+
+  if jq -e '(.networks.edge.ipam.config[0].subnet // "") as $n | $n != ""
+      and .services.gateway.environment.PLATFORM_TRUSTED_PROXIES == $n
+      and .services.keycloak.environment.KC_PROXY_TRUSTED_ADDRESSES == $n' >/dev/null <<<"$proxy_json"; then
+    pass "$label: gateway and keycloak trust exactly the subnet of edge"
+  else
+    fail "$label: PLATFORM_TRUSTED_PROXIES and KC_PROXY_TRUSTED_ADDRESSES must be the subnet of edge"
+  fi
+fi
+
+# env_value <file> <NAME>: the last NAME=value of an env file, without CR.
+env_value() { tr -d '\r' <"$1" | sed -n "s/^$2=//p" | tail -n 1; }
+for env_file in stack/env/local.env stack/env/staging.env.example stack/env/production.env.example; do
+  url_host=$(env_value "$env_file" AUTH_URL)
+  url_host=${url_host#*://}
+  url_host=${url_host%%:*}
+  if [ -n "$url_host" ] && [ "$(env_value "$env_file" AUTH_HOST)" = "$url_host" ]; then
+    pass "$env_file: AUTH_HOST is the host of AUTH_URL"
+  else
+    fail "$env_file: AUTH_HOST is not the host of AUTH_URL"
+  fi
+  # The local stack has no proxy: it trusts only loopback.
+  [ "$env_file" != stack/env/local.env ] || continue
+  if [ "$(env_value "$env_file" PLATFORM_TRUSTED_PROXIES)" = "$(env_value "$env_file" EDGE_SUBNET)" ]; then
+    pass "$env_file: PLATFORM_TRUSTED_PROXIES is EDGE_SUBNET"
+  else
+    fail "$env_file: PLATFORM_TRUSTED_PROXIES is not EDGE_SUBNET"
+  fi
+done
 
 if [ "$failed" -ne 0 ]; then
   echo "stack-check: some checks failed" >&2

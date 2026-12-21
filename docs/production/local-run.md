@@ -41,7 +41,7 @@ and works before staging. The dev stack (`compose.yml`) is not used and stays as
 
 | Command | What it does |
 |---|---|
-| `make stack-check` | Checks `stack/stack.yml` alone and with `stack/stack.local.yml` (no secrets, daemon or running stack needed). Also runs in `make ci` and in CI. |
+| `make stack-check` | Checks `stack/stack.yml` alone, with `stack/stack.local.yml` and with `stack/stack.proxy.yml` (no secrets, daemon or running stack needed). Also runs in `make ci` and in CI. |
 | `make stack-up-local` | Checks, pulls the images, starts a single-node Swarm if needed, creates the Docker secrets, deploys stack `clingrove`, waits until everything runs (up to 15 minutes), then applies tenant-admin's Keycloak admin permissions. Safe to run again: it updates the stack in place. |
 | `make stack-smoke-local` | Smoke tests, PASS or FAIL per check (see [What the scripts do](#what-the-scripts-do)). |
 | `make stack-super-user-local` | Creates the Super User `super.local@example.test` (the released realm has no users). Running it again changes nothing. |
@@ -95,11 +95,12 @@ these steps are done by hand after `make stack-super-user-local`:
 
 `make stack-check` (`scripts/stack/check.sh`) renders the local web config, computes the
 config hashes, loads `stack/env/local.env`, `deploy/images.env` and the hashes, then runs
-`docker compose config -q` on `stack.yml` alone and on both files together (and
+`docker compose config -q` on `stack.yml` alone, with `stack.local.yml` and with
+`stack.proxy.yml` (and
 `docker stack config` when the Docker CLI has it, Docker 25+). It fails if `stack.yml`
 publishes a port, if any service but alloy mounts the Docker socket, if a
 `ghcr.io/clingrove` image has no `@sha256` digest, or if the network `internal` is not
-`internal: true` in either result, or if a `${VAR:?message}` message has a hyphen (older
+`internal: true` in any result, or if a `${VAR:?message}` message has a hyphen (older
 `docker stack deploy` reads it as a default value).
 
 `make stack-up-local` (`scripts/stack/up-local.sh`):
@@ -186,7 +187,7 @@ This also deletes every Docker secret and config left in the Swarm. Volumes are 
 - **TLS**: everything is plain HTTP; `HSTS_ENABLED=false`.
 - **Real hosts**: `*.localhost` and 127.0.0.1 only.
 - **Staging secrets**: the Docker secrets are the dev values from `secrets/`.
-- **Proxy behavior**: no reverse proxy in front; `X-Forwarded-*` handling, the platform
+- **Proxy behavior**: no [reverse proxy](proxy.md) in front; `X-Forwarded-*` handling, the platform
   allow-list behind a proxy and rate limits per client address are not tested.
 - **Several nodes**: one node only; placement constraints, volume locality and overlay
   traffic between nodes are not tested.

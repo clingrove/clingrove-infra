@@ -8,13 +8,14 @@
 # Reads AUTH_URL, APP_URL and PLATFORM_URL from stack/env/<env>.env only (never from the
 # shell), fills stack/web/<app>.config.json.tmpl and writes generated/web/clinic.config.json
 # and generated/web/platform.config.json (LF). Each URL must be http(s)://host[:port] with no
-# trailing slash. Both files are checked with jq before either is written. Run
+# trailing slash. AUTH_HOST (stack/stack.proxy.yml), when set, must be the host of AUTH_URL
+# (CLG-257). Both files are checked with jq before either is written. Run
 # scripts/stack/config-hashes.sh afterwards: the hashes cover the generated files.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
 fail() { echo "render-web-config: $*" >&2; exit 1; }
 
 case "${1:-}" in
@@ -37,12 +38,14 @@ fi
 
 # Values from the env file only: the last KEY=value line wins, CR characters are dropped.
 auth_url=
+auth_host=
 app_url=
 platform_url=
 while IFS= read -r line || [ -n "$line" ]; do
   line=${line//$'\r'/}
   case "$line" in
     AUTH_URL=*) auth_url=${line#*=} ;;
+    AUTH_HOST=*) auth_host=${line#*=} ;;
     APP_URL=*) app_url=${line#*=} ;;
     PLATFORM_URL=*) platform_url=${line#*=} ;;
   esac
@@ -60,6 +63,12 @@ check_url() {
 check_url AUTH_URL "$auth_url"
 check_url APP_URL "$app_url"
 check_url PLATFORM_URL "$platform_url"
+
+# Caddy serves AUTH_HOST and Keycloak calls itself AUTH_URL: another host breaks every login.
+url_host=${auth_url#*://}
+url_host=${url_host%%:*}
+[ -z "$auth_host" ] || [ "$auth_host" = "$url_host" ] ||
+  fail "AUTH_HOST ($auth_host) is not the host of AUTH_URL ($auth_url) in $env_file"
 
 # Replace only the three placeholders (no envsubst).
 render() {

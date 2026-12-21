@@ -1,0 +1,124 @@
+# Reverse proxy with HTTPS in front of the gateway and Keycloak (CLG-257).
+# Swarm config of the service caddy (stack/stack.proxy.yml). Every address comes from an
+# environment variable: no real names here. What each does: docs/production/proxy.md.
+#
+# {$NAME} is replaced before the file is parsed. Keep LF line endings and caddy fmt.
+{
+	# No admin API and no saved copy of the running config: a change is a new deploy.
+	admin off
+	persist_config off
+
+	# The container has no trust store worth changing (TLS_MODE=internal).
+	skip_install_trust
+
+	# The redirects are written out below, for the four addresses only.
+	auto_https disable_redirects
+
+	# No HTTP/3: only TCP 443 is open.
+	servers {
+		protocols h1 h2
+	}
+
+	# There is no access log (no log directive in any site): check-in links hold a secret token.
+	# Error logs carry the request too, so its address and headers (Referer) are removed.
+	log default {
+		output stderr
+		format filter {
+			wrap json
+			fields {
+				request>uri delete
+				request>headers delete
+				resp_headers delete
+			}
+		}
+	}
+}
+
+# --- Certificates: TLS_MODE picks one of these three. Any other value stops Caddy. ---
+
+(tls_internal) {
+	tls {
+		issuer internal
+	}
+}
+
+(tls_letsencrypt-staging) {
+	tls {
+		issuer acme {
+			dir https://acme-staging-v02.api.letsencrypt.org/directory
+			email {$ACME_EMAIL}
+		}
+	}
+}
+
+(tls_letsencrypt) {
+	tls {
+		issuer acme {
+			dir https://acme-v02.api.letsencrypt.org/directory
+			email {$ACME_EMAIL}
+		}
+	}
+}
+
+# --- Headers to the upstreams ---
+# Caddy sets X-Forwarded-For (the connection address), X-Forwarded-Proto and X-Forwarded-Host
+# itself and drops what the visitor sent, because no trusted_proxies are configured: never add
+# them. Host is passed on unchanged. The other headers that claim an address or a path are
+# removed here (list: Keycloak reverse proxy guide, header filtering).
+(upstream_headers) {
+	header_up -Forwarded
+	header_up -X-Forwarded-Port
+	header_up -X-Forwarded-Prefix
+	header_up -X-Forwarded-Access-Token
+	header_up -X-Original-Forwarded-For
+	header_up -X-Original-Method
+	header_up -X-Original-URL
+	header_up -X-Real-IP
+}
+
+# --- HTTP: redirect the four addresses, 404 for anything else ---
+# Let's Encrypt's HTTP challenge is answered by Caddy before these sites.
+
+http://{$APP_HOST}, http://{$PLATFORM_HOST}, http://{$INTAKE_HOST}, http://{$AUTH_HOST} {
+	redir https://{host}{uri} 308
+}
+
+http:// {
+	respond 404
+}
+
+# --- HTTPS ---
+# No body limit and no upstream timeout here: the gateway sets both (ID card photos up to 8 MB).
+# No HSTS here: the gateway (HSTS_ENABLED) and Keycloak send it.
+
+https://{$APP_HOST}, https://{$PLATFORM_HOST}, https://{$INTAKE_HOST} {
+	import tls_{$TLS_MODE}
+
+	reverse_proxy gateway:8080 {
+		import upstream_headers
+	}
+}
+
+https://{$AUTH_HOST} {
+	import tls_{$TLS_MODE}
+
+	# Admin console, admin API and the master realm (its login): only from KEYCLOAK_ADMIN_CIDRS
+	# (space-separated). remote_ip is the connection address, never a header.
+	@admin_from_outside {
+		path /admin /admin/* /realms/master /realms/master/*
+		not remote_ip {$KEYCLOAK_ADMIN_CIDRS}
+	}
+	respond @admin_from_outside 404
+
+	reverse_proxy keycloak:8080 {
+		import upstream_headers
+	}
+}
+
+# --- Health, for the container's own healthcheck: loopback only ---
+
+http://127.0.0.1:2080 {
+	bind 127.0.0.1
+	respond /healthz 200
+	respond 404
+}

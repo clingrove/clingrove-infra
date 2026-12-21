@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Print the content hash of every file used as a Swarm config in stack/stack.yml (CLG-249).
+# Print the content hash of every file used as a Swarm config in stack/stack.yml
+# (CLG-249) and stack/stack.proxy.yml (CLG-257).
 # Swarm configs cannot be changed in place, so stack.yml names each config
 # clingrove_<config>_${CONFIG_HASH_<CONFIG>}: a changed file gets a new name and
 # docker stack deploy rolls the services that use it.
@@ -20,11 +21,11 @@ prefix=
 case "${1:-}" in
   "") ;;
   --export) prefix="export " ;;
-  -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown argument: $1" >&2; exit 1 ;;
 esac
 
-# Variable name and file, one per config in stack/stack.yml.
+# Variable name and file, one per config in stack/stack.yml and stack/stack.proxy.yml.
 configs=(
   "CONFIG_HASH_DB_BOOTSTRAP db/bootstrap.sh"
   "CONFIG_HASH_DB_SERVICES db/services.txt"
@@ -41,6 +42,8 @@ configs=(
   "CONFIG_HASH_GRAFANA_DATASOURCE config/grafana/provisioning/datasources/loki.yaml"
   "CONFIG_HASH_GRAFANA_DASHBOARDS config/grafana/provisioning/dashboards/clingrove.yaml"
   "CONFIG_HASH_GRAFANA_DASHBOARD_LOGS config/grafana/dashboards/logs-by-service.json"
+  # Reverse proxy (CLG-257), stack/stack.proxy.yml only.
+  "CONFIG_HASH_CADDYFILE config/caddy/Caddyfile"
 )
 
 if command -v sha256sum >/dev/null 2>&1; then
