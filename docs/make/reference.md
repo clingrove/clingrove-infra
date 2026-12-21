@@ -37,7 +37,7 @@ The `Makefile` has 41 shortcuts. They fall into four groups:
 | `make test-e3` | After `up-apps` | End-to-end test (`scripts/test-e3.sh`): 15 checks of real logins through Keycloak and requests through the gateway. In IDE mode it stops at once with "run make up-apps first": check 12 needs the gateway's 10s timeout. |
 | `make down` | End of the day | Stops and removes all containers, every profile included. Data in the volumes is kept. |
 | `make reset` | To start again from empty databases | Like `down`, but also **deletes all volumes** (database, RabbitMQ, Loki, Grafana data). Asks you to type `yes` first. `secrets/` is kept. |
-| `make ci` | Before you push | Runs the same checks as CI: `init`, `config`, `lint`, `stack-check`, `gitleaks`. Needs `yamllint`; `gitleaks` is skipped if it isn't installed. |
+| `make ci` | Before you push | Runs the same checks as CI: `init`, `config`, `lint`, `stack-check`, `secrets-test`, `gitleaks`. Needs `yamllint`; `gitleaks` is skipped if it isn't installed. |
 
 ## Helper shortcuts
 
@@ -51,7 +51,8 @@ You can type these too, but the main shortcuts already run them.
 | `check-tenant-admin-repo` | `up-apps` | Fails unless `../clingrove-tenant-admin` is there. Skipped when `TENANT_ADMIN_IMAGE` is set or tenant-admin isn't in `APPS_SERVICES`. |
 | `rabbit-definitions` | `up`, `up-obs` | Runs `scripts/render-rabbitmq-definitions.sh`. It writes `generated/rabbitmq-definitions.json`: the RabbitMQ users (one per service, from `db/services.txt`), their password hashes and permissions. RabbitMQ reads this file at every start. |
 | `kc-apply` | `up`, `up-obs` | Runs the one-shot `keycloak-config` container, which loads the realm files into Keycloak and exits. Then runs `scripts/apply-admin-permissions.sh` from `clingrove-keycloak`: it gives the tenant-admin service account its Keycloak Admin API rights (admin permissions v2, which config-cli can't set) and prints `apply-admin-permissions: PASS`, with `unchanged` for each part already in place. Without it, invites end `FAILED`. Safe to run again: only what changed is applied. Keycloak must already be running. |
-| `stack-check` | `ci` | `scripts/stack/check.sh`: checks `stack/stack.yml` alone and with `stack/stack.local.yml` (compose config, no published port in `stack.yml`, Docker socket only for alloy, Clingrove images pinned by digest, `internal` stays `internal: true`). Needs no secrets, daemon or running stack. |
+| `stack-check` | `ci` | `scripts/stack/check.sh`: checks `stack/stack.yml` alone and with `stack/stack.local.yml` (compose config, no published port in `stack.yml`, Docker socket only for alloy, Clingrove images pinned by digest, `internal` stays `internal: true`, every secret of `stack.yml` is a non-`:dev` name of `secrets.manifest` or `rabbitmq_definitions`). Needs no secrets, daemon or running stack. |
+| `secrets-test` | `ci` | `scripts/stack/test-create-secrets.sh`: offline tests of `scripts/stack/create-secrets.sh` and the shared secret code (`:key32` / `:dev` parsing, value formats, `make init` unchanged, the stop cases before age and Docker). Needs no Swarm and no age. |
 | `config` | `ci` | `docker compose config -q`: checks that `compose.yml` is valid. Prints nothing if it is. |
 | `lint` | `ci` | `yamllint` on `compose.yml`, `.github/` and `config/`: checks YAML style and syntax. |
 | `gitleaks` | `ci` | Scans the git history for passwords or keys committed by mistake. Skipped with a message if `gitleaks` isn't installed (CI still runs it). |
@@ -85,6 +86,7 @@ made-up data only.
 | Shortcut | When | What it does |
 |---|---|---|
 | `stack-check` | Before you push a change to `stack/` | See [Helper shortcuts](#helper-shortcuts). Also in `make ci` and CI. |
+| `secrets-test-swarm` | After a change to `scripts/stack/create-secrets.sh` | `scripts/stack/test-create-secrets.sh --swarm`: the offline tests plus full runs of `create-secrets.sh` with the environment `test` on this machine's single-node Swarm (age on PATH, local stack stopped). Removes only the secrets labelled `clingrove.env=test`. See [Secrets on a server](../production/secrets.md). |
 | `stack-up-local` | To run the production stack locally | `scripts/stack/up-local.sh`: checks (dev stack down, ports 8080, 8180, 3000, 8025 free, secrets, local daemon, single node), pulls the images, starts a single-node Swarm if needed, creates the missing Docker secrets (label `clingrove.env=local`), deploys stack `clingrove` from `stack.yml` + `stack.local.yml`, waits up to 15 minutes, then applies tenant-admin's admin permissions. Safe to run again. |
 | `stack-smoke-local` | After `stack-up-local` | `scripts/stack/smoke-local.sh`: service token (`smoke-s2s.sh --stack`), HTML on the three hosts, `config.json`, CSP and no HSTS, 401 and 404 routes, logs in Loki through Grafana. PASS or FAIL per check. |
 | `stack-super-user-local` | After `stack-up-local`, once | `scripts/stack/create-super-user-local.sh`: creates `super.local@example.test` (SUPER_USER, no org_id, password from `secrets/kc_dev_user_password`). Changes nothing when it exists. |
@@ -135,6 +137,6 @@ Other chains:
 | `up-obs` | `rabbit-definitions`, `check-keycloak-repo` | starts the core stack plus Loki, Alloy, Grafana, then `kc-apply` |
 | `up-ide` | checks `IDE=`, removes the containers that move to your IDE | `up-apps` for the rest, with the gateway's IDE-mode settings |
 | `kc-apply` | `check-secrets`, `check-keycloak-repo` | runs the one-shot `keycloak-config` |
-| `ci` | `init`, `config`, `lint`, `stack-check`, `gitleaks` | nothing else |
+| `ci` | `init`, `config`, `lint`, `stack-check`, `secrets-test`, `gitleaks` | nothing else |
 | `stack-reset-local` | asks `yes` | `stack-down-local`, then deletes the `clingrove_stack_*` volumes |
 | `test` | `test-db`, `test-keycloak`, `test-keycloak-config`, `test-mailpit` | nothing else |

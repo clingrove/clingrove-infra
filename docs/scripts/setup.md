@@ -39,6 +39,8 @@ For each name:
   - A plain name gets 32 random letters and digits.
   - A name ending in `:key32` gets 32 random bytes in base64 (44 characters), in a file
     named without `:key32`.
+  - A name ending in `:dev` is created the same way (file named without `:dev`); it is a
+    dev-only secret that `scripts/stack/create-secrets.sh` never creates on a server.
 
 The `secrets/` folder and each file are readable only by you. Values are never printed.
 A name with characters other than `a-z`, `0-9` and `_` stops it with an error.
