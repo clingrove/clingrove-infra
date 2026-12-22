@@ -15,6 +15,7 @@ In staging and production, Caddy with HTTPS runs in front of it (CLG-257): see
 | File | What it is |
 |---|---|
 | `stack/stack.yml` | The stack: services, networks, configs, external secrets, volumes. No published ports. |
+| `stack/env/local-https.env` | Settings for the local [HTTPS run](local-run.md#https-run) behind Caddy: hosts under `tls.localhost`. Committed. |
 | `stack/env/local.env` | Settings for a local Swarm: the dev stack's `*.localhost` host names, URLs and ports. Committed. |
 | `stack/env/staging.env.example` | Template for staging (`https://` placeholders). Copy to `stack/env/staging.env` (gitignored) and fill in. |
 | `stack/env/production.env.example` | Template for production, same as staging. Copy to `stack/env/production.env` (gitignored). |
@@ -22,6 +23,7 @@ In staging and production, Caddy with HTTPS runs in front of it (CLG-257): see
 | `stack/web/clinic.config.json.tmpl`, `stack/web/platform.config.json.tmpl` | Templates of the clinic and platform apps' `assets/config.json` (same keys as the dev files in clingrove-web). Placeholders `${AUTH_URL}`, `${APP_URL}`, `${PLATFORM_URL}`. Committed, LF. |
 | `scripts/stack/render-web-config.sh <env>` | Fills the templates from `stack/env/<env>.env` into `generated/web/clinic.config.json` and `generated/web/platform.config.json` (see [Web runtime config](#web-runtime-config)). |
 | `scripts/stack/config-hashes.sh` | Prints `CONFIG_HASH_*=<hash>` for every file used as a Swarm config (see [Config hashes](#config-hashes)). |
+| `stack/stack.local-https.yml` | Local [HTTPS run](local-run.md#https-run) only (CLG-258), merged over `stack.yml` and `stack.proxy.yml`: Mailpit and Grafana's port. |
 | `stack/stack.local.yml` | Local Swarm only (CLG-253), merged over `stack.yml`: ports with `mode: host` (gateway 8080, Keycloak 8180, Grafana 3000, Mailpit 8025), Grafana also on `edge`, both networks `attachable: true`, and Mailpit. How to run it: [Local Swarm run](local-run.md). |
 | `stack/stack.proxy.yml` | Staging and production (CLG-257), merged over `stack.yml`: Caddy on ports 80 and 443, a fixed subnet for `edge`, and the gateway and Keycloak trusting that subnet. See [Reverse proxy](proxy.md). |
 | `config/caddy/Caddyfile` | Caddy's configuration, a Swarm config of `stack.proxy.yml`. |

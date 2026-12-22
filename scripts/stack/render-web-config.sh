@@ -3,7 +3,7 @@
 # stack environment (CLG-251). stack/stack.yml mounts each file as a Swarm config over
 # /usr/share/nginx/html/assets/config.json. Browsers read these files: no secrets in them.
 #
-#   scripts/stack/render-web-config.sh <env>     env: local, staging or production
+#   scripts/stack/render-web-config.sh <env>     env: local, local-https, staging or production
 #
 # Reads AUTH_URL, APP_URL and PLATFORM_URL from stack/env/<env>.env only (never from the
 # shell), fills stack/web/<app>.config.json.tmpl and writes generated/web/clinic.config.json
@@ -20,9 +20,9 @@ fail() { echo "render-web-config: $*" >&2; exit 1; }
 
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
-  local|staging|production) env_name=$1 ;;
+  local|local-https|staging|production) env_name=$1 ;;
   "") usage >&2; exit 1 ;;
-  *) fail "unknown environment '$1' (expected local, staging or production)" ;;
+  *) fail "unknown environment '$1' (expected local, local-https, staging or production)" ;;
 esac
 [ "$#" -eq 1 ] || fail "expected one argument, got $#"
 

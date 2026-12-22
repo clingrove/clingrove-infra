@@ -62,9 +62,97 @@ stack_secrets_problems() {
 # The files of the local stack, as docker compose -f / docker stack deploy -c arguments.
 STACK_FILE=stack/stack.yml
 STACK_LOCAL_FILE=stack/stack.local.yml
-# Staging and production: Caddy in front (CLG-257). Used by check.sh only.
+# Caddy in front (CLG-257): staging, production and the local HTTPS run.
 STACK_PROXY_FILE=stack/stack.proxy.yml
+# Local HTTPS run (CLG-258), merged over stack.yml and stack.proxy.yml.
+STACK_LOCAL_HTTPS_FILE=stack/stack.local-https.yml
 STACK_NAME=clingrove
+
+# --- The two local modes (CLG-253, CLG-258) -------------------------------------------------
+# local: make stack-up-local, plain HTTP, no proxy. local-https: make stack-up-local-https,
+# behind Caddy with its own test certificates. Both use the same stack name, volumes and Docker
+# secrets, so only one can run at a time.
+
+# Public certificate of Caddy's test authority, copied out of the container (gitignored). Its
+# private key never leaves the volume.
+CADDY_ROOT=generated/caddy-local-root.crt
+
+# stack_local_select <local|local-https>: sets the files, ports and curl options of a mode.
+stack_local_select() {
+  LOCAL_MODE=$1
+  LOCAL_ENV_FILE=stack/env/$1.env
+  case "$1" in
+    local)
+      LOCAL_STACK_FILES=("$STACK_FILE" "$STACK_LOCAL_FILE")
+      LOCAL_PORTS="8080 8180 3000 8025"
+      LOCAL_CURL=()
+      LOCAL_UP="make stack-up-local"
+      ;;
+    local-https)
+      LOCAL_STACK_FILES=("$STACK_FILE" "$STACK_PROXY_FILE" "$STACK_LOCAL_HTTPS_FILE")
+      LOCAL_PORTS="80 443 3000 8025"
+      LOCAL_CURL=(--cacert "$CADDY_ROOT")
+      LOCAL_UP="make stack-up-local-https"
+      ;;
+    *) echo "unknown local mode: $1" >&2; return 1 ;;
+  esac
+}
+
+# stack_running_mode: the mode of the deployed stack (local-https has the service caddy), or
+# nothing when no stack is deployed.
+stack_running_mode() {
+  local names
+  names=$(docker service ls --filter "label=com.docker.stack.namespace=$STACK_NAME" --format '{{.Name}}' 2>/dev/null | tr -d '\r') || return 0
+  [ -n "$names" ] || return 0
+  if grep -qx "${STACK_NAME}_caddy" <<<"$names"; then echo local-https; else echo local; fi
+}
+
+# stack_env_value <file> <NAME>: the last NAME=value of an env file, without CR.
+stack_env_value() { tr -d '\r' <"$1" | sed -n "s/^$2=//p" | tail -n 1; }
+
+# stack_container <service>: the id of the running container of a service, or nothing.
+stack_container() {
+  docker ps -q --filter "label=com.docker.swarm.service.name=${STACK_NAME}_$1" | tr -d '\r' | head -n 1
+}
+
+# stack_fetch_caddy_root: copies the certificate of Caddy's test authority to $CADDY_ROOT, to
+# trust it explicitly (curl --cacert). Fails if Caddy does not run or has none yet.
+stack_fetch_caddy_root() {
+  local cid
+  cid=$(stack_container caddy)
+  [ -n "$cid" ] || return 1
+  mkdir -p generated
+  # MSYS_NO_PATHCONV: Git Bash would turn the container path into a Windows path.
+  MSYS_NO_PATHCONV=1 docker exec "$cid" cat /data/caddy/pki/authorities/local/root.crt >"$CADDY_ROOT.tmp" 2>/dev/null || return 1
+  grep -q 'BEGIN CERTIFICATE' "$CADDY_ROOT.tmp" || return 1
+  mv -f "$CADDY_ROOT.tmp" "$CADDY_ROOT"
+}
+
+# stack_kc_login_status <Keycloak URL> <client id> <return address>: HTTP status of the login page
+# for that return address: 200 when the realm allows it, 400 when it does not.
+stack_kc_login_status() {
+  curl -sS --max-time 15 ${LOCAL_CURL[@]+"${LOCAL_CURL[@]}"} -o /dev/null -w '%{http_code}' -G \
+    --data-urlencode "client_id=$2" --data-urlencode "redirect_uri=$3" \
+    --data-urlencode response_type=code --data-urlencode scope=openid \
+    --data-urlencode code_challenge_method=S256 \
+    --data-urlencode code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM \
+    "$1/realms/clingrove/protocol/openid-connect/auth" || true
+}
+
+# stack_kc_admin_header <Keycloak URL> <password file> <header file>: admin token of kcadmin as a
+# mode-600 header file for curl -H @file. The password goes on stdin; neither is printed.
+stack_kc_admin_header() {
+  local status
+  status="$(tr -d '\r\n' <"$2" | curl -sS --max-time 30 ${LOCAL_CURL[@]+"${LOCAL_CURL[@]}"} -o "$3.json" -w '%{http_code}' \
+      --data-urlencode "grant_type=password" \
+      --data-urlencode "client_id=admin-cli" \
+      --data-urlencode "username=kcadmin" \
+      --data-urlencode "password@-" \
+      "$1/realms/master/protocol/openid-connect/token")" || { echo "admin token request to $1 failed" >&2; return 1; }
+  [ "$status" = 200 ] || { echo "admin token request to $1 returned HTTP $status" >&2; return 1; }
+  (umask 077 && jq -r '"Authorization: Bearer " + .access_token' "$3.json" >"$3")
+  rm -f "$3.json"
+}
 
 # --- Swarm secrets (CLG-254, CLG-255) -----------------------------------------------------
 # Shared by create-secrets.sh and restore-secrets.sh. The caller defines log and die.

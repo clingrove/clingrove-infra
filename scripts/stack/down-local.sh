@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stop the local Swarm stack (CLG-253). make stack-down-local and make stack-reset-local run it.
+# Stop the local Swarm stack, HTTP or HTTPS mode (CLG-253, CLG-258). make stack-down-local and make stack-reset-local run it.
 #
 #   scripts/stack/down-local.sh            remove the stack, keep the volumes
 #   scripts/stack/down-local.sh --volumes  also delete the clingrove_stack_* volumes

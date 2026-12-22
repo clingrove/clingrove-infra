@@ -3,7 +3,8 @@
 In staging and production, Caddy is the only service the internet can reach. It holds the
 certificates, answers on ports 80 and 443 and passes requests on to the gateway and Keycloak
 (CLG-257). It is an extra stack file, `stack/stack.proxy.yml`, merged over
-[`stack.yml`](stack.md); the [local Swarm](local-run.md) runs without it.
+[`stack.yml`](stack.md). The [local Swarm](local-run.md) runs without it, or with it and test
+certificates: [HTTPS run](local-run.md#https-run).
 
 **Contents**
 

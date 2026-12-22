@@ -6,8 +6,9 @@
 #
 # 1. Renders the local web config, computes the config hashes and loads stack/env/local.env,
 #    deploy/images.env and the hashes (scripts/stack/lib.sh).
-# 2. docker compose config -q for stack/stack.yml alone, for stack.yml + stack.local.yml and for
-#    stack.yml + stack.proxy.yml, and docker stack config for the same when the docker CLI has
+# 2. docker compose config -q for stack/stack.yml alone, for stack.yml + stack.local.yml, for
+#    stack.yml + stack.proxy.yml and, with stack/env/local-https.env, for stack.yml +
+#    stack.proxy.yml + stack.local-https.yml, and docker stack config for the same when the docker CLI has
 #    it (Docker 25+).
 # 3. Fails if stack.yml publishes a port, if a service other than alloy mounts the Docker
 #    socket, if a ghcr.io/clingrove image has no @sha256 digest, or if the network internal is
@@ -18,6 +19,9 @@
 #    (tcp, mode host), its image has a digest, it is only on edge without secrets, and the gateway
 #    and Keycloak trust exactly the subnet of edge. Fails if AUTH_HOST is not the host of AUTH_URL
 #    or PLATFORM_TRUSTED_PROXIES is not EDGE_SUBNET in the env files.
+# 6. With stack.local-https.yml (CLG-258): fails unless exactly caddy 80 and 443, grafana 3000 and
+#    mailpit 8025 are published, only the proxy and its two upstreams are on edge, the only added
+#    service is mailpit, and Mailpit and Grafana are the same as in stack.local.yml.
 # Prints PASS or FAIL per check; exit 1 if any fails.
 set -euo pipefail
 
@@ -27,7 +31,7 @@ cd "$(dirname "$0")/../.."
 
 case "${1:-}" in
   "") ;;
-  -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown argument: $1" >&2; exit 1 ;;
 esac
 
@@ -37,6 +41,19 @@ docker compose version >/dev/null 2>&1 || { echo "stack-check: docker compose v2
 failed=0
 pass() { echo "stack-check: PASS $*"; }
 fail() { echo "stack-check: FAIL $*" >&2; failed=1; }
+
+# First, in a subshell: the local env below must be the one that stays in generated/.
+HTTPS_FILES="$STACK_FILE + $STACK_PROXY_FILE + $STACK_LOCAL_HTTPS_FILE"
+https_json=$(
+  stack_load_env local-https >&2
+  docker compose -f "$STACK_FILE" -f "$STACK_PROXY_FILE" -f "$STACK_LOCAL_HTTPS_FILE" config -q >&2
+  docker compose -f "$STACK_FILE" -f "$STACK_PROXY_FILE" -f "$STACK_LOCAL_HTTPS_FILE" config --format json
+) || https_json=""
+if [ -n "$https_json" ]; then
+  pass "docker compose config -q: $HTTPS_FILES (local-https env)"
+else
+  fail "docker compose config -q: $HTTPS_FILES (local-https env)"
+fi
 
 stack_load_env local
 pass "local env, image pins and config hashes loaded"
@@ -82,13 +99,18 @@ if docker stack --help 2>/dev/null | grep -qE '^[[:space:]]+config[[:space:]]'; 
   else
     fail "docker stack config: $STACK_FILE + $STACK_PROXY_FILE"
   fi
+  if docker stack config -c "$STACK_FILE" -c "$STACK_PROXY_FILE" -c "$STACK_LOCAL_HTTPS_FILE" >/dev/null; then
+    pass "docker stack config: $HTTPS_FILES"
+  else
+    fail "docker stack config: $HTTPS_FILES"
+  fi
 else
   echo "stack-check: SKIP docker stack config (not in this docker CLI; Docker 25+ has it)"
 fi
 
 # Old docker stack deploy (before Docker 23) reads ${VAR:?a-b} as a default value (it splits at
 # the first hyphen) and deploys the message instead of failing: no hyphen in such messages.
-bad=$(grep -nE '^[^#]*\$\{[A-Za-z_][A-Za-z0-9_]*:?\?[^}]*-[^}]*\}' "$STACK_FILE" "$STACK_LOCAL_FILE" "$STACK_PROXY_FILE" | cut -d: -f1,2 || true)
+bad=$(grep -nE '^[^#]*\$\{[A-Za-z_][A-Za-z0-9_]*:?\?[^}]*-[^}]*\}' "$STACK_FILE" "$STACK_LOCAL_FILE" "$STACK_PROXY_FILE" "$STACK_LOCAL_HTTPS_FILE" | cut -d: -f1,2 || true)
 if [ -z "$bad" ]; then
   pass "no \${VAR:?message} with a hyphen in the message"
 else
@@ -148,6 +170,7 @@ else
 fi
 rules "$STACK_FILE + $STACK_LOCAL_FILE" "$merged_json"
 rules "$STACK_FILE + $STACK_PROXY_FILE" "$proxy_json"
+rules "$HTTPS_FILES" "$https_json"
 
 # Reverse proxy (CLG-257).
 if [ -n "$proxy_json" ]; then
@@ -182,9 +205,48 @@ if [ -n "$proxy_json" ]; then
   fi
 fi
 
-# env_value <file> <NAME>: the last NAME=value of an env file, without CR.
-env_value() { tr -d '\r' <"$1" | sed -n "s/^$2=//p" | tail -n 1; }
-for env_file in stack/env/local.env stack/env/staging.env.example stack/env/production.env.example; do
+# Local HTTPS run (CLG-258).
+if [ -n "$https_json" ] && [ -n "$merged_json" ] && [ -n "$proxy_json" ]; then
+  label="$HTTPS_FILES"
+  ports=$(jq -r '[.services | to_entries[] | .key as $s | .value.ports[]? | "\($s):\(.published)"] | sort | join(" ")' <<<"$https_json")
+  if [ "$ports" = "caddy:443 caddy:80 grafana:3000 mailpit:8025" ]; then
+    pass "$label: publishes only caddy 80 and 443, grafana 3000 and mailpit 8025"
+  else
+    fail "$label: published ports must be caddy 80 and 443, grafana 3000, mailpit 8025, got: ${ports:-none}"
+  fi
+
+  # The gateway and Keycloak trust every address on edge.
+  on_edge=$(jq -r '[.services | to_entries[] | select((.value.networks // {}) | has("edge")) | .key] | sort | join(" ")' <<<"$https_json")
+  if [ "$on_edge" = "caddy gateway keycloak" ]; then
+    pass "$label: only caddy, gateway and keycloak are on edge"
+  else
+    fail "$label: only caddy, gateway and keycloak may be on edge, got: $on_edge"
+  fi
+
+  if jq -e '.services.gateway.environment.PLATFORM_TRUSTED_PROXIES == .networks.edge.ipam.config[0].subnet
+      and .services.keycloak.environment.KC_PROXY_TRUSTED_ADDRESSES == .networks.edge.ipam.config[0].subnet' >/dev/null <<<"$https_json"; then
+    pass "$label: gateway and keycloak trust exactly the subnet of edge"
+  else
+    fail "$label: gateway and keycloak must trust exactly the subnet of edge"
+  fi
+
+  added=$(comm -13 <(jq -r '.services | keys[]' <<<"$proxy_json" | sort) <(jq -r '.services | keys[]' <<<"$https_json" | sort) | paste -sd ' ' -)
+  if [ "$added" = mailpit ]; then
+    pass "$label: adds only the service mailpit"
+  else
+    fail "$label: may add only the service mailpit, got: ${added:-none}"
+  fi
+
+  same='[.services.mailpit, .services.grafana] | map(del(.networks))'
+  if [ "$(jq -S "$same" <<<"$https_json")" = "$(jq -S "$same" <<<"$merged_json")" ]; then
+    pass "$label: mailpit and grafana are the same as with $STACK_LOCAL_FILE (networks aside)"
+  else
+    fail "$label: mailpit or grafana differs from $STACK_LOCAL_FILE"
+  fi
+fi
+
+env_value() { stack_env_value "$@"; }
+for env_file in stack/env/local.env stack/env/local-https.env stack/env/staging.env.example stack/env/production.env.example; do
   url_host=$(env_value "$env_file" AUTH_URL)
   url_host=${url_host#*://}
   url_host=${url_host%%:*}

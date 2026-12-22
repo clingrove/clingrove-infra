@@ -4,8 +4,14 @@ Runs the whole production stack (`stack/stack.yml`) on a single-node Docker Swar
 laptop, with the released images pinned in `deploy/images.env`, to check that the stack starts
 and works before staging. The dev stack (`compose.yml`) is not used and stays as it is.
 
+There are two modes, one at a time, with the same data:
+
+- **HTTP** (`make stack-up-local`): the gateway and Keycloak answer directly. Most of this page.
+- **HTTPS** (`make stack-up-local-https`): behind [Caddy](proxy.md), as in production, with its own
+  test certificates. See [HTTPS run](#https-run).
+
 > **Warning.** Swarm cannot bind a published port to 127.0.0.1, so ports 8080, 8180, 3000
-> and 8025 are open on **every network interface** of the laptop while the stack runs.
+> and 8025 (HTTPS: 80, 443, 3000 and 8025) are open on **every network interface** of the laptop while the stack runs.
 > Use made-up data only, never real patient data, and stop the stack when you are done.
 
 **Contents**
@@ -14,6 +20,7 @@ and works before staging. The dev stack (`compose.yml`) is not used and stays as
 - [Commands](#commands)
 - [Addresses](#addresses)
 - [Browser checklist](#browser-checklist)
+- [HTTPS run](#https-run)
 - [What the scripts do](#what-the-scripts-do)
 - [Troubleshooting](#troubleshooting)
 - [Back to the dev stack](#back-to-the-dev-stack)
@@ -41,11 +48,12 @@ and works before staging. The dev stack (`compose.yml`) is not used and stays as
 
 | Command | What it does |
 |---|---|
-| `make stack-check` | Checks `stack/stack.yml` alone, with `stack/stack.local.yml` and with `stack/stack.proxy.yml` (no secrets, daemon or running stack needed). Also runs in `make ci` and in CI. |
+| `make stack-check` | Checks `stack/stack.yml` alone, with `stack/stack.local.yml`, with `stack/stack.proxy.yml` and with the files of the HTTPS run (no secrets, daemon or running stack needed). Also runs in `make ci` and in CI. |
 | `make stack-up-local` | Checks, pulls the images, starts a single-node Swarm if needed, creates the Docker secrets, deploys stack `clingrove`, waits until everything runs (up to 15 minutes), then applies tenant-admin's Keycloak admin permissions. Safe to run again: it updates the stack in place. |
 | `make stack-smoke-local` | Smoke tests, PASS or FAIL per check (see [What the scripts do](#what-the-scripts-do)). |
-| `make stack-super-user-local` | Creates the Super User `super.local@example.test` (the released realm has no users). Running it again changes nothing. |
-| `make stack-down-local` | Removes the stack and the Docker secrets with label `clingrove.env=local`. Volumes and the Swarm are kept, so the next `stack-up-local` finds the same data (the Super User too). |
+| `make stack-up-local-https`, `make stack-smoke-local-https` | The same two for the [HTTPS run](#https-run). |
+| `make stack-super-user-local` | In either mode: creates the Super User `super.local@example.test` (the released realm has no users). Running it again changes nothing. |
+| `make stack-down-local` | In either mode: removes the stack and the Docker secrets with label `clingrove.env=local`. Volumes and the Swarm are kept, so the next `stack-up-local` or `stack-up-local-https` finds the same data (the Super User too). |
 | `make stack-reset-local` | **Destructive.** Like `stack-down-local`, then deletes the `clingrove_stack_*` volumes after you type `yes` (`RESET_CONFIRM=yes` skips the question). The dev volumes are never touched. |
 
 A first run:
@@ -91,12 +99,88 @@ these steps are done by hand after `make stack-super-user-local`:
 6. **Grafana.** Open http://127.0.0.1:3000, log in as `admin`, open the dashboard
    *Logs by service*: logs with `env=local` of gateway, tenant-admin, patient and keycloak.
 
+## HTTPS run
+
+The same stack behind Caddy, with `stack/stack.yml`, `stack/stack.proxy.yml` and
+`stack/stack.local-https.yml` (Mailpit and Grafana's port), and the settings in
+`stack/env/local-https.env`. Ports 80 and 443 must be free; 8080 and 8180 are not published.
+
+```bash
+make stack-down-local         # if the HTTP mode runs
+make stack-up-local-https
+make stack-smoke-local-https
+make stack-super-user-local   # once; the user is kept in the database
+```
+
+| What | Address |
+|---|---|
+| Clinic app | https://app.tls.localhost |
+| Platform app | https://platform.tls.localhost |
+| Patient intake | https://intake.tls.localhost |
+| Keycloak | https://auth.tls.localhost (admin console: https://auth.tls.localhost/admin/) |
+| Grafana, Mailpit | http://127.0.0.1:3000, http://127.0.0.1:8025 (not behind Caddy) |
+
+The logins are the same as [above](#addresses). The names differ from the dev stack's on purpose: a
+browser that remembers HTTPS for `app.localhost` could no longer open the dev stack.
+
+### Certificate warning
+
+The certificates come from a test authority that Caddy made itself, so the browser warns about
+each address. That is expected here, and only here.
+
+- Open **https://auth.tls.localhost first** and accept the warning, then the app. The apps call that
+  address in the background, where the browser cannot ask: without this the login fails.
+- Do not add the test authority to the trusted certificates of Windows or the browser.
+- Scripts trust it explicitly: `up` and `smoke` copy its public certificate to
+  `generated/caddy-local-root.crt` (gitignored) and pass it to curl. Nothing turns checks off.
+- It is kept in the volume `clingrove_stack_caddy`, so `make stack-down-local` and a new `up` keep it.
+  `make stack-reset-local` deletes it. The certificates of the four addresses last 12 hours and Caddy
+  renews them; the authority stays the same.
+
+### HSTS
+
+The gateway sends no HSTS header here (`HSTS_ENABLED=false`). Keycloak always sends one, for
+`auth.tls.localhost` and names below it. It cannot reach the dev addresses: `app.localhost`,
+`platform.localhost` and `intake.localhost` are not below that name, and browsers ignore HSTS for
+IP addresses such as `127.0.0.1`. Browsers also ignore it on a page with a certificate warning.
+
+### Going back
+
+```bash
+make stack-down-local         # stops either mode; volumes stay
+make stack-up-local           # HTTP mode, or: make up for the dev stack
+```
+
+Each start runs `keycloak-config` again. It sets the login return addresses of that mode, and `up` fails if
+Keycloak does not accept them. Changing the mode without `make stack-down-local` is refused.
+
+### What the HTTPS smoke tests add
+
+`make stack-smoke-local-https` runs checks 1 to 7 [below](#what-the-scripts-do) over HTTPS, then:
+
+- 8 and 9: certificates (with fingerprints), redirects from `http://`, unknown hosts refused.
+- 10 and 11: https addresses in `config.json`, the issuer, and the login return addresses.
+- 12: a real login with password and authenticator code, and an API call with its token. It uses a
+  temporary Super User `smoke.https` and deletes it.
+- 13: `/admin` and `/realms/master` answer 404 outside `KEYCLOAK_ADMIN_CIDRS`, tested from a container
+  on `edge`.
+- 14 and 15: HSTS as described above; 8080, 8180 and 8081 cannot be reached.
+- 16: a burst with made-up `X-Forwarded-For` addresses still gets 429.
+
+### What the HTTPS run cannot prove
+
+- **Let's Encrypt**: getting a real certificate, and the DNS and firewall it needs.
+- **Renewal** of a Let's Encrypt certificate.
+- **Real visitor addresses**: Docker Desktop gives Caddy one Docker address for every caller outside
+  Docker. So the allow-lists here contain Docker's range, which lets your whole network open the admin
+  console, and limits per visitor cannot be told apart. Check both on staging.
+
 ## What the scripts do
 
 `make stack-check` (`scripts/stack/check.sh`) renders the local web config, computes the
 config hashes, loads `stack/env/local.env`, `deploy/images.env` and the hashes, then runs
-`docker compose config -q` on `stack.yml` alone, with `stack.local.yml` and with
-`stack.proxy.yml` (and
+`docker compose config -q` on `stack.yml` alone, with `stack.local.yml`, with
+`stack.proxy.yml` and with the files of the HTTPS run (and
 `docker stack config` when the Docker CLI has it, Docker 25+). It fails if `stack.yml`
 publishes a port, if any service but alloy mounts the Docker socket, if a
 `ghcr.io/clingrove` image has no `@sha256` digest, or if the network `internal` is not
@@ -123,7 +207,8 @@ publishes a port, if any service but alloy mounts the Docker socket, if a
    keycloak-config it prints `docker service ps` and the last logs of the services that are
    not ready, and exits 1.
 7. Runs `apply-admin-permissions.sh` from clingrove-keycloak against
-   http://127.0.0.1:8180 with `secrets/kc_admin`, as `make kc-apply` does.
+   http://127.0.0.1:8180 with `secrets/kc_admin`, as `make kc-apply` does, and checks that Keycloak
+   accepts the login return addresses of the clinic and platform apps.
 
 `stack/stack.local.yml` adds, for the local Swarm only: ports in long form with
 `mode: host` (gateway 8080, Keycloak 8180 to 8080, Grafana 3000, Mailpit 8025), Grafana on
@@ -150,6 +235,8 @@ Gateway requests are spaced 0.25 s apart, below the gateway's anonymous limit of
 | Symptom | Fix |
 |---|---|
 | `the dev stack (compose project clingrove) is running` | `make down`, then again. |
+| `the stack is running in the other mode` | `make stack-down-local`, then again. |
+| HTTPS: the app opens but the login fails or stays blank | Open https://auth.tls.localhost and accept the certificate warning there too. |
 | `port 8080 is in use by another program` | Find it: `netstat -ano \| findstr :8080`. 8180 can be held by the `clingrove-keycloak-ci` compose project of the keycloak repo. |
 | `pull failed` with `denied` or `unauthorized` | `docker login ghcr.io -u <user> --password-stdin` (token with `read:packages`). |
 | `Docker secret ... exists without the label clingrove.env=local` | A secret of the same name was made by hand or by something else. Remove it (`docker secret rm <name>`) or use another Swarm. |
@@ -184,10 +271,11 @@ This also deletes every Docker secret and config left in the Swarm. Volumes are 
 
 ## What this run does not cover
 
-- **TLS**: everything is plain HTTP; `HSTS_ENABLED=false`.
+- **TLS**: the HTTP mode is plain HTTP. The [HTTPS run](#https-run) covers it, with
+  [limits](#what-the-https-run-cannot-prove).
 - **Real hosts**: `*.localhost` and 127.0.0.1 only.
 - **Staging secrets**: the Docker secrets are the dev values from `secrets/`.
-- **Proxy behavior**: no [reverse proxy](proxy.md) in front; `X-Forwarded-*` handling, the platform
-  allow-list behind a proxy and rate limits per client address are not tested.
+- **Proxy behavior**: only the HTTPS run has the [reverse proxy](proxy.md). Allow-lists and rate
+  limits with real visitor addresses are not tested in either mode.
 - **Several nodes**: one node only; placement constraints, volume locality and overlay
   traffic between nodes are not tested.
