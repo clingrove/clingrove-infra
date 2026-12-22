@@ -8,6 +8,9 @@
 # local ports come from stack/stack.local.yml (local Swarm only, CLG-253). Every secret is
 # external.
 #
+# Images: exact version and digest (multi-arch index). Change both together; the version is the
+# same as in compose.yml. The Clingrove images come from deploy/images.env.
+#
 # start_period: Swarm kills a container whose healthcheck fails after its start period and
 # starts a new one; compose only marks it unhealthy. The start periods of postgres (first
 # initdb plus bootstrap), keycloak, tenant-admin and patient (JVM start, schema creation and
@@ -197,7 +200,7 @@ volumes:
 
 services:
   postgres:
-    image: postgres:18.7
+    image: postgres:18.7@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
     # Same server settings as compose.yml. log_statement must stay 'ddl': data values (PHI)
     # must never reach the logs.
     command:
@@ -299,7 +302,7 @@ services:
           memory: ${POSTGRES_MEMORY_LIMIT:-1g}
 
   rabbitmq:
-    image: rabbitmq:4.4.1-management
+    image: rabbitmq:4.4.1-management@sha256:73dca939cbad888a3111f3db20800f1d30d6c66cae55339423bbfa4e7a425fb7
     # Node name is rabbit@<hostname>: keep it fixed so the volume is reused.
     hostname: rabbitmq
     environment:
@@ -704,7 +707,7 @@ services:
   # docs/observability/.
 
   loki:
-    image: grafana/loki:3.7.11
+    image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
     # Single binary, all components in one process; stores on its volume (one node's disk,
     # see Open decisions in docs/production/stack.md).
     command: ["-config.file=/etc/loki/loki.yaml", "-target=all"]
@@ -731,7 +734,7 @@ services:
           memory: ${LOKI_MEMORY_LIMIT:-512m}
 
   alloy:
-    image: grafana/alloy:v1.22.0
+    image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
     # UI on loopback inside the container only (no port is published); no usage reports
     # (internal has no route out).
     command:
@@ -773,7 +776,7 @@ services:
           memory: ${ALLOY_MEMORY_LIMIT:-256m}
 
   grafana:
-    image: grafana/grafana:13.3.2
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
     # Datasource and dashboards are provisioned from files (configs at the compose paths);
     # nothing is set up by hand in the UI.
     environment:
