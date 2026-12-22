@@ -296,8 +296,8 @@ secrets_work_dir() {
 KC_JOB_IMAGE=mcr.microsoft.com/azure-cli:2.77.0@sha256:d41153958a61392a4c9db1591e33b533ca8ab8b59529d212d06bb6ec7e9c1f25
 
 # stack_kc_select: stops unless this is a Swarm manager with the stack's Keycloak. Sets
-# KC_ADMIN_SECRET, the Docker secret that holds kcadmin's password: normally kc_admin, another
-# name while it is being changed (docs/production/secrets.md); and KC_ENV, its clingrove.env label.
+# KC_ADMIN_SECRET, the name of the Docker secret with kcadmin's password (kc_admin, or another name
+# while it is being changed, docs/production/secrets.md), and KC_ENV, its clingrove.env label.
 stack_kc_select() {
   local service
   secrets_check_swarm_manager

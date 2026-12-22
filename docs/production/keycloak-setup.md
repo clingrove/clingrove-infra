@@ -109,7 +109,7 @@ the user does not exist, or when the user is not a working Super User.
 | Message | What to do |
 |---|---|
 | `keycloak-config failed` | The realm import failed; its last log lines are above the message. Fix that, then `docker service update --force clingrove_keycloak-config`. |
-| `Keycloak refused the login of kcadmin`, `admin token request returned HTTP 401` | The Docker secret is not the current password: [Changing kc_admin](secrets.md#kc_admin). |
+| `Keycloak refused the login of kcadmin`, `admin token request returned HTTP 401` | The Docker secret does not hold the current password. See [Changing kc_admin](secrets.md#kc_admin). |
 | `THE EMAIL WAS NOT SENT` | The user exists, the email does not. Check `SMTP_HOST` and the other `SMTP_` settings and `docker service logs clingrove_keycloak`, then [send the link again](#sending-the-link-again). |
 | `PASS`, but no email arrives | The mail server accepted it. Look in the spam folder and in the mail server's own log. |
 | `this user is not a working Super User` | The email belongs to somebody else's login, or the user was disabled. The script never changes it: use the admin console or another email. |

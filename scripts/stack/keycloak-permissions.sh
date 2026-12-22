@@ -33,7 +33,7 @@ log() { echo "stack-keycloak-permissions: $*"; }
 die() { echo "stack-keycloak-permissions: FAIL $*" >&2; exit 1; }
 
 [ -f "$SCRIPT" ] && [ -r "$SCRIPT" ] || die "cannot read $SCRIPT (scripts/apply-admin-permissions.sh of clingrove-keycloak)"
-# It gets the admin password: refuse a wrong file.
+# It gets the admin password, so refuse a wrong file.
 grep -q 'apply-admin-permissions:' "$SCRIPT" && grep -q 'CLINGROVE_KC_ADMIN_PASSWORD_FILE' "$SCRIPT" ||
   die "$SCRIPT is not apply-admin-permissions.sh of clingrove-keycloak"
 

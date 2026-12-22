@@ -2,3 +2,7 @@
 # CLG-254: a docker --filter label value (label=clingrove.env=test) in the test script, read
 # as a generic API key; the line was rewritten in the next commit.
 3d894532e1c90725751d46488bc1a4da370dc310:scripts/stack/test-create-secrets.sh:generic-api-key:167
+# CLG-267: prose about the kc_admin secret ("password" and a colon, then a word), read as a password
+# assignment; both lines were rewritten in the next commit.
+64d017323a57c3198f1d5b35c1654fbc1fc17ad8:scripts/stack/lib.sh:password-assignment:299
+64d017323a57c3198f1d5b35c1654fbc1fc17ad8:docs/production/keycloak-setup.md:password-assignment:112
