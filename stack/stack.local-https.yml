@@ -1,0 +1,64 @@
+# Local Swarm behind Caddy (CLG-258): merged over stack/stack.yml and stack/stack.proxy.yml by
+# make stack-up-local-https and checked by make stack-check. Never deploy it to staging or
+# production.
+#
+#   docker stack deploy -c stack/stack.yml -c stack/stack.proxy.yml \
+#     -c stack/stack.local-https.yml clingrove
+#
+# Adds only Mailpit and Grafana's port. The gateway and Keycloak publish nothing: they are reached
+# through Caddy on 80 and 443. Relative paths are relative to stack/ (the folder of the first file).
+version: "3.8"
+
+networks:
+  # For the two published web pages: a port cannot be published from an internal: true network.
+  # Not edge: the gateway and Keycloak trust every address on edge (docs/production/proxy.md).
+  tools:
+    driver: overlay
+  # The full definition again, because an override file can replace it: attachable for
+  # scripts/smoke-s2s.sh, which starts throwaway containers on it.
+  internal:
+    driver: overlay
+    internal: true
+    attachable: true
+
+# mode: host ports are open on every interface of the laptop, as in stack/stack.local.yml: use
+# made-up data only.
+services:
+  grafana:
+    networks:
+      - tools
+      - internal
+    ports:
+      - target: 3000
+        published: 3000
+        protocol: tcp
+        mode: host
+
+  mailpit:
+    # The same as in stack/stack.local.yml, except the network (make stack-check compares them).
+    image: axllent/mailpit:v1.34.0
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+      TZ: UTC
+    networks:
+      - tools
+      - internal
+    ports:
+      - target: 8025
+        published: 8025
+        protocol: tcp
+        mode: host
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      retries: 10
+      start_period: 10s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+      resources:
+        limits:
+          memory: 128m

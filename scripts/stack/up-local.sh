@@ -1,21 +1,26 @@
 #!/usr/bin/env bash
 # Start the production stack on a single-node Swarm on this machine (CLG-253).
-# make stack-up-local runs it. Running it again updates the stack in place.
+# Running it again updates the stack in place.
 #
-#   scripts/stack/up-local.sh
+#   scripts/stack/up-local.sh           make stack-up-local: plain HTTP on 8080 and 8180
+#   scripts/stack/up-local.sh --https   make stack-up-local-https: behind Caddy on 80 and 443
+#                                       with its own test certificates (CLG-258)
 #
 # 1. Checks, changing nothing on failure: local Docker daemon (no remote DOCKER_HOST or
-#    context), dev stack (compose project clingrove) not running, ports 8080 8180 3000 8025
-#    free or used by this stack, make check-secrets, Swarm inactive or a single node, no
-#    Docker secret of the stack without the label clingrove.env=local. Warns below 10 GB of
-#    Docker memory.
+#    context), dev stack (compose project clingrove) and the other local mode not running, the
+#    ports of the mode (and 3000 8025) free or used by this stack, make check-secrets, Swarm
+#    inactive or a single node, no Docker secret of the stack without the label
+#    clingrove.env=local. Warns below 10 GB of Docker memory.
 # 2. Pulls the images (GHCR login needed for ghcr.io/clingrove).
 # 3. docker swarm init on 127.0.0.1 if Swarm is inactive.
 # 4. Creates the missing Docker secrets (label clingrove.env=local) from secrets/<name>;
 #    rabbitmq_definitions from generated/rabbitmq-definitions.json (make rabbit-definitions).
-# 5. docker stack deploy -c stack/stack.yml -c stack/stack.local.yml clingrove.
+# 5. docker stack deploy with stack.yml and stack.local.yml, or with stack.yml, stack.proxy.yml
+#    and stack.local-https.yml.
 # 6. Waits up to 15 minutes (STACK_WAIT_SECONDS) for every service, and keycloak-config to
-#    complete, then runs apply-admin-permissions.sh from clingrove-keycloak.
+#    complete, then runs apply-admin-permissions.sh from clingrove-keycloak and checks that the
+#    realm accepts the login return addresses of this mode. With --https both go through Caddy
+#    and trust its test certificate explicitly (generated/caddy-local-root.crt).
 # Secret values are never printed and never passed as arguments.
 set -euo pipefail
 
@@ -24,19 +29,19 @@ cd "$(dirname "$0")/../.."
 . scripts/stack/lib.sh
 
 case "${1:-}" in
-  "") ;;
-  -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  "") stack_local_select local ;;
+  --https) stack_local_select local-https ;;
+  -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown argument: $1" >&2; exit 1 ;;
 esac
 
 CLINGROVE_KEYCLOAK_DIR=${CLINGROVE_KEYCLOAK_DIR:-../clingrove-keycloak}
 WAIT_SECONDS=${STACK_WAIT_SECONDS:-900}
-PORTS="8080 8180 3000 8025"
 LABEL=clingrove.env=local
 MIN_MEMORY=$((10 * 1000 * 1000 * 1000))
 
-log() { echo "stack-up-local: $*"; }
-die() { echo "stack-up-local: FAIL $*" >&2; exit 1; }
+log() { echo "stack-up-$LOCAL_MODE: $*"; }
+die() { echo "stack-up-$LOCAL_MODE: FAIL $*" >&2; exit 1; }
 
 # --- 1. Checks (nothing is changed before all of them pass) -----------------------------
 
@@ -63,9 +68,16 @@ if [ -n "$(docker ps -q --filter label=com.docker.compose.project=clingrove)" ];
   die "the dev stack (compose project clingrove) is running; stop it first with: make down"
 fi
 
+# One local mode at a time: Swarm never changes the subnet of an existing network, and a deploy
+# does not remove the services of the other mode.
+running_mode=$(stack_running_mode)
+if [ -n "$running_mode" ] && [ "$running_mode" != "$LOCAL_MODE" ]; then
+  die "the stack is running in the other mode ($running_mode); stop it first with: make stack-down-local (volumes are kept)"
+fi
+
 # Ports: free, or published by this stack (a second run).
 stack_ports=$(docker ps --filter "label=com.docker.stack.namespace=$STACK_NAME" --format '{{.Ports}}' 2>/dev/null || true)
-for p in $PORTS; do
+for p in $LOCAL_PORTS; do
   if printf '%s\n' "$stack_ports" | grep -qE "(0\.0\.0\.0|\[::\]|::|127\.0\.0\.1):$p->"; then
     continue
   fi
@@ -93,8 +105,14 @@ case "$swarm_state" in
   *) die "Swarm is in state '$swarm_state'; fix it or leave it (docker swarm leave --force) first" ;;
 esac
 
-stack_load_env local
-merged_json=$(docker compose -f "$STACK_FILE" -f "$STACK_LOCAL_FILE" config --format json)
+stack_load_env "$LOCAL_MODE"
+compose_args=()
+deploy_args=()
+for f in "${LOCAL_STACK_FILES[@]}"; do
+  compose_args+=(-f "$f")
+  deploy_args+=(-c "$f")
+done
+merged_json=$(docker compose "${compose_args[@]}" config --format json)
 mapfile -t secret_names < <(jq -r '.secrets | keys[]' <<<"$merged_json")
 mapfile -t images < <(jq -r '[.services[].image] | unique[]' <<<"$merged_json")
 mapfile -t services < <(jq -r '.services | keys[]' <<<"$merged_json")
@@ -126,7 +144,7 @@ for image in "${images[@]}"; do
     echo "$out" | tail -n 3 >&2
     case "$out" in
       *denied*|*unauthorized*|*authentication*)
-        echo "stack-up-local: cannot pull $image: log in to GHCR first:" >&2
+        echo "stack-up-$LOCAL_MODE: cannot pull $image: log in to GHCR first:" >&2
         echo "  docker login ghcr.io -u <your GitHub user> --password-stdin" >&2
         echo "  (paste a GitHub token with read:packages on stdin; it is not stored in this repo)" >&2
         ;;
@@ -162,7 +180,7 @@ fi
 
 # --- 5. Deploy ---------------------------------------------------------------------------
 
-docker stack deploy --with-registry-auth -c "$STACK_FILE" -c "$STACK_LOCAL_FILE" "$STACK_NAME" >/dev/null
+docker stack deploy --with-registry-auth "${deploy_args[@]}" "$STACK_NAME" >/dev/null
 log "stack $STACK_NAME deployed; waiting up to $((WAIT_SECONDS / 60)) minutes for every service"
 
 # --- 6. Wait -----------------------------------------------------------------------------
@@ -245,8 +263,54 @@ log "every service is running (healthy where it has a healthcheck); keycloak-con
 
 # --- 7. Admin permissions (as make kc-apply) ---------------------------------------------
 
-KC_URL=http://127.0.0.1:8180 CLINGROVE_KC_ADMIN_PASSWORD_FILE=secrets/kc_admin \
+if [ "$LOCAL_MODE" = local-https ]; then
+  # Caddy makes its certificates right after its start.
+  deadline=$((SECONDS + 90))
+  until stack_fetch_caddy_root &&
+    curl -fsS --max-time 10 "${LOCAL_CURL[@]}" -o /dev/null "$AUTH_URL/realms/clingrove" 2>"$WORK_DIR/tls-error"; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      cat "$WORK_DIR/tls-error" >&2 || true
+      report_failure caddy
+      die "$AUTH_URL does not answer with a certificate of Caddy's test authority"
+    fi
+    sleep 3
+  done
+  log "$AUTH_URL answers with a certificate of Caddy's test authority ($CADDY_ROOT)"
+  # The clingrove-keycloak script calls curl itself: this makes it trust Caddy's authority only.
+  export CURL_CA_BUNDLE="$PWD/$CADDY_ROOT"
+fi
+
+KC_URL="$AUTH_URL" CLINGROVE_KC_ADMIN_PASSWORD_FILE=secrets/kc_admin \
   bash "$CLINGROVE_KEYCLOAK_DIR/scripts/apply-admin-permissions.sh"
+
+# --- 8. Login return addresses -----------------------------------------------------------
+# The realm is in the database, which both modes share: keycloak-config must have replaced the
+# addresses of the other mode.
+
+for pair in "clingrove-web $APP_URL" "clingrove-platform $PLATFORM_URL"; do
+  read -r client url <<<"$pair"
+  status=$(stack_kc_login_status "$AUTH_URL" "$client" "$url")
+  [ "$status" = 200 ] ||
+    die "Keycloak refuses the login return address $url of $client (HTTP $status); see: docker service logs clingrove_keycloak-config"
+done
+log "login return addresses: $APP_URL and $PLATFORM_URL"
+
+if [ "$LOCAL_MODE" = local-https ]; then
+  cat <<EOF
+
+stack-up-local-https: the stack is up (made-up data only: these ports are open to your network).
+  Clinic app      $APP_URL
+  Platform app    $PLATFORM_URL
+  Patient intake  $INTAKE_URL
+  Keycloak        $AUTH_URL   (admin console: /admin/, user kcadmin, password secrets/kc_admin)
+  Grafana         http://127.0.0.1:3000   (user admin, password secrets/grafana_admin)
+  Mailpit         http://127.0.0.1:8025
+The browser warns about the test certificate: open $AUTH_URL first and accept it there too, or the
+login fails (docs/production/local-run.md).
+Next: make stack-smoke-local-https, then make stack-super-user-local
+EOF
+  exit 0
+fi
 
 cat <<EOF
 

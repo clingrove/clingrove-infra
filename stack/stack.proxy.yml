@@ -3,7 +3,8 @@
 #
 #   docker stack deploy -c stack/stack.yml -c stack/stack.proxy.yml clingrove
 #
-# Not for the local Swarm (stack/stack.local.yml publishes the gateway and Keycloak directly).
+# Not with stack/stack.local.yml, which publishes the gateway and Keycloak directly. The local HTTPS
+# run (CLG-258) adds stack/stack.local-https.yml.
 # caddy is the only service that publishes ports, 80 and 443 (make stack-check).
 # Relative paths are relative to stack/ (the folder of the first file). As in stack.yml, no
 # ${VAR:?message} message contains a hyphen.

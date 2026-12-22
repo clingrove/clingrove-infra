@@ -53,7 +53,8 @@ IDE_DOCKER := $(filter-out web-clinic web-platform $(IDE),$(APPS_SERVICES)) $(fi
 .PHONY: help init check-secrets config lint gitleaks ci doctor rabbit-definitions secrets-test secrets-test-swarm \
 	check-keycloak-repo check-gateway-repo check-tenant-admin-repo check-web-repo up up-obs up-apps redeploy down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \
 	up-ide ide-env smoke-s2s test-db test-keycloak test-keycloak-config test-mailpit test-apps test-ide test-e3 test \
-	stack-check stack-up-local stack-down-local stack-reset-local stack-super-user-local stack-smoke-local
+	stack-check stack-up-local stack-down-local stack-reset-local stack-super-user-local stack-smoke-local \
+	stack-up-local-https stack-smoke-local-https
 
 help: ## List targets (default)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -368,13 +369,16 @@ secrets-test: ## Offline tests of scripts/stack/create-secrets.sh and the shared
 secrets-test-swarm: ## Swarm tests of create-secrets.sh with env test on this machine (needs age; removes only clingrove.env=test secrets)
 	@bash scripts/stack/test-create-secrets.sh --swarm
 
-stack-check: ## Check stack/stack.yml, stack.local.yml and stack.proxy.yml (no secrets, daemon or running stack needed)
+stack-check: ## Check stack/stack.yml, stack.local.yml, stack.proxy.yml and stack.local-https.yml (no secrets, daemon or running stack needed)
 	@bash scripts/stack/check.sh
 
 stack-up-local: ## Start the production stack on a single-node Swarm on this machine (dev stack must be down)
 	@bash scripts/stack/up-local.sh
 
-stack-down-local: ## Remove the local Swarm stack and its local Docker secrets (volumes and Swarm kept)
+stack-up-local-https: ## Start the same stack behind Caddy with its own test certificates (https://app.tls.localhost)
+	@bash scripts/stack/up-local.sh --https
+
+stack-down-local: ## Remove the local Swarm stack (HTTP or HTTPS) and its local Docker secrets (volumes and Swarm kept)
 	@bash scripts/stack/down-local.sh
 
 stack-reset-local: ## DESTRUCTIVE: stack-down-local, then delete the clingrove_stack_* volumes (asks 'yes'; RESET_CONFIRM=yes)
@@ -395,3 +399,6 @@ stack-super-user-local: ## Create the local Super User super.local@example.test 
 
 stack-smoke-local: ## Smoke tests of the local Swarm stack: s2s, hosts, config.json, headers, routes, Loki
 	@bash scripts/stack/smoke-local.sh
+
+stack-smoke-local-https: ## Smoke tests of the local HTTPS stack: the same, plus certificates, redirects, login, admin paths, limits
+	@bash scripts/stack/smoke-local.sh --https
