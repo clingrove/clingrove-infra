@@ -64,6 +64,8 @@ STACK_FILE=stack/stack.yml
 STACK_LOCAL_FILE=stack/stack.local.yml
 # Caddy in front (CLG-257): staging, production and the local HTTPS run.
 STACK_PROXY_FILE=stack/stack.proxy.yml
+# Mailpit: staging only, merged over stack.yml and stack.proxy.yml.
+STACK_STAGING_FILE=stack/stack.staging.yml
 # Local HTTPS run (CLG-258), merged over stack.yml and stack.proxy.yml.
 STACK_LOCAL_HTTPS_FILE=stack/stack.local-https.yml
 STACK_NAME=clingrove

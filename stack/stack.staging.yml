@@ -1,0 +1,46 @@
+# Staging only: merged over stack/stack.yml and stack/stack.proxy.yml, checked by make stack-check.
+# Never deploy it to production, which needs a real email service.
+#
+#   docker stack deploy -c stack/stack.yml -c stack/stack.proxy.yml \
+#     -c stack/stack.staging.yml clingrove
+#
+# Adds only Mailpit, which catches every email instead of sending it. The emails contain
+# set-password links, so its page has no published port and no Caddy route. Read them through an
+# SSH tunnel: make stack-mail-staging, docs/production/staging-mail.md.
+version: "3.8"
+
+networks:
+  # For Mailpit alone (make stack-check). A container on a network that is not internal also gets
+  # an address on the server's own bridge docker_gwbridge. The server can open that address, the
+  # internet cannot: this is where the SSH tunnel ends. Not edge: the gateway and Keycloak trust
+  # every address on edge (docs/production/proxy.md).
+  mail_view:
+    driver: overlay
+
+services:
+  mailpit:
+    # The version of stack/stack.local.yml, with its digest (multi-arch index). Change both
+    # together. Messages are kept in memory and lost on restart: no volume on purpose.
+    image: axllent/mailpit:v1.34.0@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+      TZ: UTC
+    # internal for Keycloak's SMTP (mailpit:1025), mail_view for the tunnel. Never ports: Docker's
+    # published ports bypass ufw, and Swarm cannot publish on 127.0.0.1 only.
+    networks:
+      - internal
+      - mail_view
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      retries: 10
+      start_period: 10s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+      resources:
+        limits:
+          memory: 128m
