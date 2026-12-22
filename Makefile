@@ -54,7 +54,8 @@ IDE_DOCKER := $(filter-out web-clinic web-platform $(IDE),$(APPS_SERVICES)) $(fi
 	check-keycloak-repo check-gateway-repo check-tenant-admin-repo check-web-repo up up-obs up-apps redeploy down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \
 	up-ide ide-env smoke-s2s test-db test-keycloak test-keycloak-config test-mailpit test-apps test-ide test-e3 test \
 	stack-check stack-up-local stack-down-local stack-reset-local stack-super-user-local stack-smoke-local \
-	stack-up-local-https stack-smoke-local-https stack-db-check stack-db-bootstrap
+	stack-up-local-https stack-smoke-local-https stack-db-check stack-db-bootstrap \
+	stack-mail-staging
 
 help: ## List targets (default)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -369,7 +370,7 @@ secrets-test: ## Offline tests of scripts/stack/create-secrets.sh and the shared
 secrets-test-swarm: ## Swarm tests of create-secrets.sh with env test on this machine (needs age; removes only clingrove.env=test secrets)
 	@bash scripts/stack/test-create-secrets.sh --swarm
 
-stack-check: ## Check stack/stack.yml, stack.local.yml, stack.proxy.yml and stack.local-https.yml (no secrets, daemon or running stack needed)
+stack-check: ## Check stack/stack.yml, stack.local.yml, stack.proxy.yml, stack.local-https.yml and stack.staging.yml (no secrets, daemon or running stack needed)
 	@bash scripts/stack/check.sh
 
 stack-up-local: ## Start the production stack on a single-node Swarm on this machine (dev stack must be down)
@@ -409,3 +410,7 @@ stack-db-check: ## Check that the stack's databases, roles and extensions are al
 
 stack-db-bootstrap: ## Re-run db/bootstrap.sh in the stack's postgres: creates what is missing, sets the role passwords again, changes no data
 	@bash scripts/stack/db-bootstrap.sh
+
+# No address here: STAGING_SSH comes from the command line or the shell.
+stack-mail-staging: ## Read the staging emails at http://localhost:8025 through an SSH tunnel (STAGING_SSH=<ssh target>; docs/production/staging-mail.md)
+	@bash scripts/stack/mail-staging.sh

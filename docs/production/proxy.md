@@ -47,6 +47,9 @@ docker compose -f stack/stack.yml -f stack/stack.proxy.yml config -q
 docker stack deploy --with-registry-auth -c stack/stack.yml -c stack/stack.proxy.yml clingrove
 ```
 
+Staging adds a third file after these two, `stack/stack.staging.yml`:
+[Emails on staging](staging-mail.md). Never use it in production.
+
 Always give both files. A deploy with `stack.yml` alone leaves Caddy running with its old
 settings and puts the gateway's and Keycloak's proxy settings back.
 

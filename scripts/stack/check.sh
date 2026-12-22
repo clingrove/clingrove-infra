@@ -8,7 +8,8 @@
 #    deploy/images.env and the hashes (scripts/stack/lib.sh).
 # 2. docker compose config -q for stack/stack.yml alone, for stack.yml + stack.local.yml, for
 #    stack.yml + stack.proxy.yml and, with stack/env/local-https.env, for stack.yml +
-#    stack.proxy.yml + stack.local-https.yml, and docker stack config for the same when the docker CLI has
+#    stack.proxy.yml + stack.local-https.yml, for stack.yml + stack.proxy.yml + stack.staging.yml,
+#    and docker stack config for the same when the docker CLI has
 #    it (Docker 25+).
 # 3. Fails if stack.yml publishes a port, if a service other than alloy mounts the Docker
 #    socket, if a ghcr.io/clingrove image has no @sha256 digest, or if the network internal is
@@ -22,6 +23,11 @@
 # 6. With stack.local-https.yml (CLG-258): fails unless exactly caddy 80 and 443, grafana 3000 and
 #    mailpit 8025 are published, only the proxy and its two upstreams are on edge, the only added
 #    service is mailpit, and Mailpit and Grafana are the same as in stack.local.yml.
+# 7. With stack.staging.yml: fails unless caddy alone publishes ports, exactly 80 and 443, every
+#    image has a digest, only the proxy and its two upstreams are on edge, the only added service
+#    is mailpit, and mailpit alone is on mail_view, with internal as its only other network, no
+#    volume and the version of stack.local.yml. Fails if production settings (the example, and
+#    production.env if it exists) use Mailpit as SMTP_HOST.
 # Prints PASS or FAIL per check; exit 1 if any fails.
 set -euo pipefail
 
@@ -31,7 +37,7 @@ cd "$(dirname "$0")/../.."
 
 case "${1:-}" in
   "") ;;
-  -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown argument: $1" >&2; exit 1 ;;
 esac
 
@@ -63,6 +69,8 @@ pass "local env, image pins and config hashes loaded"
 alone_json=""
 merged_json=""
 proxy_json=""
+staging_json=""
+STAGING_FILES="$STACK_FILE + $STACK_PROXY_FILE + $STACK_STAGING_FILE"
 if docker compose -f "$STACK_FILE" config -q; then
   pass "docker compose config -q: $STACK_FILE"
   alone_json=$(docker compose -f "$STACK_FILE" config --format json)
@@ -80,6 +88,12 @@ if docker compose -f "$STACK_FILE" -f "$STACK_PROXY_FILE" config -q; then
   proxy_json=$(docker compose -f "$STACK_FILE" -f "$STACK_PROXY_FILE" config --format json)
 else
   fail "docker compose config -q: $STACK_FILE + $STACK_PROXY_FILE"
+fi
+if docker compose -f "$STACK_FILE" -f "$STACK_PROXY_FILE" -f "$STACK_STAGING_FILE" config -q; then
+  pass "docker compose config -q: $STAGING_FILES"
+  staging_json=$(docker compose -f "$STACK_FILE" -f "$STACK_PROXY_FILE" -f "$STACK_STAGING_FILE" config --format json)
+else
+  fail "docker compose config -q: $STAGING_FILES"
 fi
 
 # docker stack config exists from Docker 25 on; older CLIs only get the compose checks.
@@ -104,13 +118,18 @@ if docker stack --help 2>/dev/null | grep -qE '^[[:space:]]+config[[:space:]]'; 
   else
     fail "docker stack config: $HTTPS_FILES"
   fi
+  if docker stack config -c "$STACK_FILE" -c "$STACK_PROXY_FILE" -c "$STACK_STAGING_FILE" >/dev/null; then
+    pass "docker stack config: $STAGING_FILES"
+  else
+    fail "docker stack config: $STAGING_FILES"
+  fi
 else
   echo "stack-check: SKIP docker stack config (not in this docker CLI; Docker 25+ has it)"
 fi
 
 # Old docker stack deploy (before Docker 23) reads ${VAR:?a-b} as a default value (it splits at
 # the first hyphen) and deploys the message instead of failing: no hyphen in such messages.
-bad=$(grep -nE '^[^#]*\$\{[A-Za-z_][A-Za-z0-9_]*:?\?[^}]*-[^}]*\}' "$STACK_FILE" "$STACK_LOCAL_FILE" "$STACK_PROXY_FILE" "$STACK_LOCAL_HTTPS_FILE" | cut -d: -f1,2 || true)
+bad=$(grep -nE '^[^#]*\$\{[A-Za-z_][A-Za-z0-9_]*:?\?[^}]*-[^}]*\}' "$STACK_FILE" "$STACK_LOCAL_FILE" "$STACK_PROXY_FILE" "$STACK_LOCAL_HTTPS_FILE" "$STACK_STAGING_FILE" | cut -d: -f1,2 || true)
 if [ -z "$bad" ]; then
   pass "no \${VAR:?message} with a hyphen in the message"
 else
@@ -171,6 +190,7 @@ fi
 rules "$STACK_FILE + $STACK_LOCAL_FILE" "$merged_json"
 rules "$STACK_FILE + $STACK_PROXY_FILE" "$proxy_json"
 rules "$HTTPS_FILES" "$https_json"
+rules "$STAGING_FILES" "$staging_json"
 
 # Reverse proxy (CLG-257).
 if [ -n "$proxy_json" ]; then
@@ -245,7 +265,76 @@ if [ -n "$https_json" ] && [ -n "$merged_json" ] && [ -n "$proxy_json" ]; then
   fi
 fi
 
+# Staging: Mailpit, never reachable from the internet (docs/production/staging-mail.md).
+if [ -n "$staging_json" ] && [ -n "$proxy_json" ] && [ -n "$merged_json" ]; then
+  label="$STAGING_FILES"
+  ports=$(jq -r '[.services | to_entries[] | .key as $s | .value.ports[]?
+      | "\($s):\(.published):\(.target):\(.protocol):\(.mode)"] | sort | join(" ")' <<<"$staging_json")
+  if [ "$ports" = "caddy:443:443:tcp:host caddy:80:80:tcp:host" ]; then
+    pass "$label: only caddy publishes ports, 80 and 443 (tcp, mode host)"
+  else
+    fail "$label: published ports must be caddy 80 and 443 (tcp, mode host) only, got: ${ports:-none}"
+  fi
+
+  bad=$(jq -r '.services | to_entries[]
+      | select((.value.image // "") | test("@sha256:[0-9a-f]{64}$") | not)
+      | "\(.key)=\(.value.image)"' <<<"$staging_json")
+  if [ -z "$bad" ]; then
+    pass "$label: every image is pinned by digest"
+  else
+    fail "$label: image without @sha256 digest: $(echo $bad)"
+  fi
+
+  # The gateway and Keycloak trust every address on edge.
+  on_edge=$(jq -r '[.services | to_entries[] | select((.value.networks // {}) | has("edge")) | .key] | sort | join(" ")' <<<"$staging_json")
+  if [ "$on_edge" = "caddy gateway keycloak" ]; then
+    pass "$label: only caddy, gateway and keycloak are on edge"
+  else
+    fail "$label: only caddy, gateway and keycloak may be on edge, got: $on_edge"
+  fi
+
+  added=$(comm -13 <(jq -r '.services | keys[]' <<<"$proxy_json" | sort) <(jq -r '.services | keys[]' <<<"$staging_json" | sort) | paste -sd ' ' -)
+  if [ "$added" = mailpit ]; then
+    pass "$label: adds only the service mailpit"
+  else
+    fail "$label: may add only the service mailpit, got: ${added:-none}"
+  fi
+
+  on_view=$(jq -r '[.services | to_entries[] | select((.value.networks // {}) | has("mail_view")) | .key] | sort | join(" ")' <<<"$staging_json")
+  if [ "$on_view" = mailpit ]; then
+    pass "$label: only mailpit is on mail_view"
+  else
+    fail "$label: only mailpit may be on mail_view, got: ${on_view:-none}"
+  fi
+
+  # mail_view must not be internal: the SSH tunnel needs the address it gives on docker_gwbridge.
+  if jq -e '(.services.mailpit.networks | keys) == ["internal", "mail_view"]
+      and (.networks.mail_view.internal // false) == false
+      and (.services.mailpit.volumes // [] | length) == 0' >/dev/null <<<"$staging_json"; then
+    pass "$label: mailpit is on internal and mail_view only (mail_view not internal), without volumes"
+  else
+    fail "$label: mailpit must be on internal and mail_view only (mail_view not internal), without volumes"
+  fi
+
+  image=$(jq -r '.services.mailpit.image // ""' <<<"$staging_json")
+  if [ "${image%%@*}" = "$(jq -r '.services.mailpit.image // ""' <<<"$merged_json")" ]; then
+    pass "$label: mailpit has the version of $STACK_LOCAL_FILE"
+  else
+    fail "$label: mailpit does not have the version of $STACK_LOCAL_FILE, got: ${image:-none}"
+  fi
+fi
+
 env_value() { stack_env_value "$@"; }
+# Production needs a real email service. production.env is gitignored: checked where it exists.
+for env_file in stack/env/production.env.example stack/env/production.env; do
+  [ -f "$env_file" ] || continue
+  smtp_host=$(env_value "$env_file" SMTP_HOST)
+  if [[ "${smtp_host,,}" == *mailpit* ]]; then
+    fail "$env_file: SMTP_HOST is Mailpit, which sends no email: production needs a real email service"
+  else
+    pass "$env_file: SMTP_HOST is not Mailpit"
+  fi
+done
 for env_file in stack/env/local.env stack/env/local-https.env stack/env/staging.env.example stack/env/production.env.example; do
   url_host=$(env_value "$env_file" AUTH_URL)
   url_host=${url_host#*://}

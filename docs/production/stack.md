@@ -10,6 +10,9 @@ gateway), the web apps (CLG-251: web-clinic, web-platform, web-intake) and obser
 In staging and production, Caddy with HTTPS runs in front of it (CLG-257): see
 [Reverse proxy](proxy.md).
 
+On staging, Mailpit catches every email instead of sending it: see
+[Emails on staging](staging-mail.md).
+
 ## Files
 
 | File | What it is |
@@ -26,8 +29,10 @@ In staging and production, Caddy with HTTPS runs in front of it (CLG-257): see
 | `stack/stack.local-https.yml` | Local [HTTPS run](local-run.md#https-run) only (CLG-258), merged over `stack.yml` and `stack.proxy.yml`: Mailpit and Grafana's port. |
 | `stack/stack.local.yml` | Local Swarm only (CLG-253), merged over `stack.yml`: ports with `mode: host` (gateway 8080, Keycloak 8180, Grafana 3000, Mailpit 8025), Grafana also on `edge`, both networks `attachable: true`, and Mailpit. How to run it: [Local Swarm run](local-run.md). |
 | `stack/stack.proxy.yml` | Staging and production (CLG-257), merged over `stack.yml`: Caddy on ports 80 and 443, a fixed subnet for `edge`, and the gateway and Keycloak trusting that subnet. See [Reverse proxy](proxy.md). |
+| `stack/stack.staging.yml` | Staging only, merged over `stack.yml` and `stack.proxy.yml`: Mailpit, without a published port. See [Emails on staging](staging-mail.md). |
+| `scripts/stack/mail-staging.sh` | `make stack-mail-staging`: opens the staging Mailpit on your laptop through an SSH tunnel. |
 | `config/caddy/Caddyfile` | Caddy's configuration, a Swarm config of `stack.proxy.yml`. |
-| `scripts/stack/check.sh` | `make stack-check`: checks the three stack files without secrets or a daemon (see [Validation](#validation)). |
+| `scripts/stack/check.sh` | `make stack-check`: checks the stack files without secrets or a daemon (see [Validation](#validation)). |
 | `scripts/stack/create-secrets.sh <env>` | Creates the Docker secrets of a staging or production Swarm with new values and an encrypted copy: [Secrets on a server](secrets.md). |
 | `scripts/stack/restore-secrets.sh <env>` | Creates them again from the encrypted copies: [Restoring the secrets](secrets.md#restoring-the-secrets). |
 | `scripts/stack/db-check.sh`, `scripts/stack/db-bootstrap.sh` | `make stack-db-check` and `make stack-db-bootstrap`: check and repair the databases and roles: [Database on the stack](database.md). |
@@ -57,7 +62,8 @@ docker stack deploy -c stack/stack.yml clingrove # on a Swarm manager, secrets c
 ```
 
 Staging and production add `-f` / `-c stack/stack.proxy.yml` to the last two commands:
-[Deploying with the proxy](proxy.md#deploying-with-the-proxy).
+[Deploying with the proxy](proxy.md#deploying-with-the-proxy). Staging also adds
+`stack/stack.staging.yml` after it: [Emails on staging](staging-mail.md).
 
 Every required variable is written `${VAR:?message}`: a missing one stops `config` and
 `deploy` with that message instead of deploying an empty value. The message must not contain
@@ -91,7 +97,7 @@ From `stack/env/<env>.env`:
 | `PLATFORM_ALLOWED_CIDRS` | yes, non-empty | gateway | Networks allowed on the platform host. Local: loopback plus Docker ranges. Staging/production: the real admin networks only, never Docker ranges (the example `192.0.2.0/24` is a placeholder). |
 | `PLATFORM_TRUSTED_PROXIES` | yes, non-empty | gateway | Proxies whose `X-Forwarded-For` the gateway trusts, for the platform allow-list and the rate limits. Staging/production: the same value as `EDGE_SUBNET`. Local: `127.0.0.1/32` (no proxy). |
 | `AUTH_HOST`, `TLS_MODE`, `ACME_EMAIL`, `KEYCLOAK_ADMIN_CIDRS`, `EDGE_SUBNET` | with `stack.proxy.yml` | caddy, gateway, keycloak | See [Reverse proxy: Variables](proxy.md#variables). |
-| `SMTP_HOST` | yes | keycloak-config | Realm SMTP host (`KC_SMTP_HOST`). Placeholder until real SMTP is chosen (D-05). |
+| `SMTP_HOST` | yes | keycloak-config | Realm SMTP host (`KC_SMTP_HOST`). Staging: `mailpit` ([Emails on staging](staging-mail.md)). Production: a placeholder until real SMTP is chosen (D-05), never Mailpit. |
 | `SMTP_PORT` | yes | keycloak-config | `KC_SMTP_PORT`. |
 | `SMTP_FROM` | yes | keycloak-config | `KC_SMTP_FROM`. |
 | `SMTP_FROM_NAME` | no (`Clingrove`) | keycloak-config | `KC_SMTP_FROM_NAME`. |
@@ -151,6 +157,7 @@ if `AUTH_HOST` is set and is not the host of `AUTH_URL`.
 | patient | `${PATIENT_IMAGE}` | internal | 1g | any, 10s delay |
 | clingrove-ocr | `${OCR_IMAGE}` | internal | 2g | any, 10s delay |
 | gateway | `${GATEWAY_IMAGE}` | edge, internal | 512m | any, 10s delay |
+| mailpit (`stack.staging.yml` only) | `axllent/mailpit:v1.34.0`, pinned by digest | internal, mail_view | 128m | any, 5s delay |
 | caddy (`stack.proxy.yml` only) | `caddy:2.11.9`, pinned by digest | edge | 128m | any, 10s delay |
 | web-clinic | `${WEB_CLINIC_IMAGE}` | internal | 128m | any, 10s delay |
 | web-platform | `${WEB_PLATFORM_IMAGE}` | internal | 128m | any, 10s delay |
@@ -232,7 +239,8 @@ if `AUTH_HOST` is set and is not the host of `AUTH_URL`.
   not change the password.
 
 No Mailpit in `stack.yml`: SMTP comes from the env file. `stack/stack.local.yml` adds Mailpit for
-the local Swarm (`SMTP_HOST=mailpit` in `stack/env/local.env`). The compose healthchecks are
+the local Swarm (`SMTP_HOST=mailpit` in `stack/env/local.env`), and `stack/stack.staging.yml` adds it
+for staging ([Emails on staging](staging-mail.md)). The compose healthchecks are
 kept, with longer start periods for postgres (180s), keycloak, tenant-admin and patient
 (120s): Swarm kills a container that is still unhealthy after its start period, compose does not.
 
@@ -242,6 +250,7 @@ kept, with longer start periods for postgres (180s), keycloak, tenant-admin and 
 |---|---|---|---|
 | `edge` | overlay (fixed subnet `EDGE_SUBNET` with `stack.proxy.yml`) | keycloak, gateway, caddy (`stack.proxy.yml`) | Side a proxy or the outside reaches. |
 | `internal` | overlay, `internal: true` | postgres, rabbitmq, keycloak, keycloak-config, tenant-admin, patient, clingrove-ocr, gateway, web-clinic, web-platform, web-intake, loki, alloy, grafana | No route out of the cluster. |
+| `mail_view` (`stack.staging.yml`) | overlay | mailpit only | Gives the server itself an address of Mailpit, for the [SSH tunnel](staging-mail.md#how-the-tunnel-works). |
 
 No port is published. `stack/stack.proxy.yml` adds 80 and 443 (caddy only) with `mode: host`.
 `stack/stack.local.yml` adds 8080 (gateway), 8180 (Keycloak), 3000
@@ -371,9 +380,10 @@ pick up a new config on the next load.
   `docker stack config` when the CLI has it), and fails if `stack.yml` publishes a port, if any
   service but alloy mounts the Docker socket, if a `ghcr.io/clingrove` image has no `@sha256`
   digest, or if `internal` is not `internal: true` in any result. With `stack.proxy.yml` it also
-  fails if anything but caddy publishes a port, if caddy publishes other ports than 80 and 443,
+  fails if anything but caddy publishes a port, with or without `stack.staging.yml`, if caddy publishes other ports than 80 and 443,
   if its image has no digest, or if the gateway and Keycloak do not trust exactly the subnet of
-  `edge`.
+  `edge`. With `stack.staging.yml` it also fails if any image has no digest, if mailpit is not the only
+  added service, or if anything but mailpit is on `mail_view`. It fails if production settings use Mailpit as `SMTP_HOST`.
 - `docker compose -f stack/stack.yml config -q` with the three sources loaded.
 - `scripts/stack/render-web-config.sh <env>` first: `config -q` fails on a missing
   `CONFIG_HASH_WEB_*` otherwise.
