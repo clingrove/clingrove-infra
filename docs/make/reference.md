@@ -15,7 +15,7 @@ Type `make` alone to print every shortcut with a one-line description.
 - [Settings](#settings)
 - [Which shortcuts run which](#which-shortcuts-run-which)
 
-The `Makefile` has 50 shortcuts. They fall into four groups:
+The `Makefile` has 52 shortcuts. They fall into four groups:
 
 - **Main**: the ones you type day to day.
 - **Helpers**: checks and steps that the main shortcuts run for you. You rarely type them.
@@ -95,6 +95,8 @@ made-up data only.
 | `stack-db-check` | After a first deploy, after a change in `db/` is deployed, or when a service cannot log in to its database | `scripts/stack/db-check.sh`, read-only: one line, OK or MISSING, per database, role and extension the bootstrap creates; also that PUBLIC cannot connect and that `_app` and `_platform` roles are not superuser and have no BYPASSRLS (else WRONG). Fails if anything is not OK. Works on any stack `clingrove` the Docker context points to. See [Database on the stack](../production/database.md). |
 | `stack-db-bootstrap` | When `stack-db-check` fails, or after a deploy that adds a service, role or extension | `scripts/stack/db-bootstrap.sh`: runs `db/bootstrap.sh` again in the stack's postgres container. Creates what is missing and changes no data, but sets every role password again from the mounted secrets. Works on any stack `clingrove`, also production. |
 | `stack-mail-staging` | To read the emails of staging | `scripts/stack/mail-staging.sh`: opens an SSH tunnel, so that `http://localhost:8025` shows the Mailpit of staging. Needs `STAGING_SSH=<ssh target>`; `MAIL_PORT=` if 8025 is taken. Ctrl+C closes it. See [Emails on staging](../production/staging-mail.md). |
+| `stack-keycloak-permissions` | After a first deploy, and after a deploy with a new clingrove-keycloak version | `scripts/stack/keycloak-permissions.sh`: waits for Keycloak and `keycloak-config`, then runs `apply-admin-permissions.sh` of clingrove-keycloak in a one-off service on the network `internal`. Path: `KC_PERMISSIONS_SCRIPT=`, by default in `CLINGROVE_KEYCLOAK_DIR`. Safe to run again. Works on any stack `clingrove`, also production. See [Keycloak setup](../production/keycloak-setup.md). |
+| `stack-super-user` | To create a Super User on a server | `scripts/stack/create-super-user.sh`: needs `SU_EMAIL=`, `SU_FIRST=` and `SU_LAST=`, and asks you to type the environment name. Keycloak emails a link to choose a password and set up the authenticator. An existing user is never changed. `SU_EMAIL=` with `SU_RESEND=1` sends a new link if the setup is not finished. See [Keycloak setup](../production/keycloak-setup.md). |
 
 ## Settings
 

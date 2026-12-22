@@ -13,6 +13,9 @@ In staging and production, Caddy with HTTPS runs in front of it (CLG-257): see
 On staging, Mailpit catches every email instead of sending it: see
 [Emails on staging](staging-mail.md).
 
+After a deploy, Keycloak needs two more steps, tenant-admin's permissions and the first Super
+User: see [Keycloak setup](keycloak-setup.md).
+
 ## Files
 
 | File | What it is |
@@ -36,6 +39,7 @@ On staging, Mailpit catches every email instead of sending it: see
 | `scripts/stack/create-secrets.sh <env>` | Creates the Docker secrets of a staging or production Swarm with new values and an encrypted copy: [Secrets on a server](secrets.md). |
 | `scripts/stack/restore-secrets.sh <env>` | Creates them again from the encrypted copies: [Restoring the secrets](secrets.md#restoring-the-secrets). |
 | `scripts/stack/db-check.sh`, `scripts/stack/db-bootstrap.sh` | `make stack-db-check` and `make stack-db-bootstrap`: check and repair the databases and roles: [Database on the stack](database.md). |
+| `scripts/stack/keycloak-permissions.sh`, `scripts/stack/create-super-user.sh` | `make stack-keycloak-permissions` and `make stack-super-user`: finish the Keycloak setup after a deploy, from inside the network `internal`: [Keycloak setup](keycloak-setup.md). |
 
 The env files hold no secrets and no real host names. Paths in `stack.yml` are relative to
 `stack/` (`../db/bootstrap.sh`).
@@ -188,6 +192,8 @@ if `AUTH_HOST` is set and is not the host of `AUTH_URL`.
   (`KEYCLOAK_AVAILABILITYCHECK_ENABLED`, `KEYCLOAK_AVAILABILITYCHECK_TIMEOUT`). It runs again
   only when its service spec changes (a new image or setting); to force a run:
   `docker service update --force clingrove_keycloak-config`.
+  tenant-admin's admin permissions are not part of the import: `make stack-keycloak-permissions`
+  sets them afterwards ([Keycloak setup](keycloak-setup.md)).
 
 - **tenant-admin, patient, clingrove-ocr, gateway, web apps**: one replica each; updates are
   `stop-first` with `failure_action: rollback`. The services and gateway share the Keycloak block of compose.yml
@@ -425,11 +431,6 @@ keycloak-config is a one-shot task (512m limit) and is not running at that point
   it out (managed or VM-based primary and replica; the stack then drops the postgres service,
   and the bootstrap runs against the external server). Until then, a multi-node Swarm needs a
   placement constraint for postgres and rabbitmq so their volumes stay on one node.
-- **Admin permissions for tenant-admin (staging).** tenant-admin needs the admin permissions
-  that `clingrove-keycloak/scripts/apply-admin-permissions.sh` sets after keycloak-config has
-  run. The local run (`make stack-up-local`) runs it from the laptop against
-  http://127.0.0.1:8180. For staging it is still open how and where it runs (Keycloak's admin
-  API answers only `KEYCLOAK_ADMIN_CIDRS` there, see [Reverse proxy](proxy.md)).
 - **Migrations and replicas.** Flyway runs at service startup and each service has one
   replica. HLD-001 §11 asks for a one-off migration task and two or more replicas per service.
 - **Loki storage (D-06).** Loki stores logs on its volume, on one node's disk. HLD-001 §8.4
