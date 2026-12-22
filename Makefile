@@ -54,7 +54,7 @@ IDE_DOCKER := $(filter-out web-clinic web-platform $(IDE),$(APPS_SERVICES)) $(fi
 	check-keycloak-repo check-gateway-repo check-tenant-admin-repo check-web-repo up up-obs up-apps redeploy down-apps kc-apply down reset logs loki-ready ps psql db-bootstrap \
 	up-ide ide-env smoke-s2s test-db test-keycloak test-keycloak-config test-mailpit test-apps test-ide test-e3 test \
 	stack-check stack-up-local stack-down-local stack-reset-local stack-super-user-local stack-smoke-local \
-	stack-up-local-https stack-smoke-local-https
+	stack-up-local-https stack-smoke-local-https stack-db-check stack-db-bootstrap
 
 help: ## List targets (default)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -402,3 +402,10 @@ stack-smoke-local: ## Smoke tests of the local Swarm stack: s2s, hosts, config.j
 
 stack-smoke-local-https: ## Smoke tests of the local HTTPS stack: the same, plus certificates, redirects, login, admin paths, limits
 	@bash scripts/stack/smoke-local.sh --https
+
+# These two work on any stack clingrove the Docker context points to, not only the local one.
+stack-db-check: ## Check that the stack's databases, roles and extensions are all there (read-only; docs/production/database.md)
+	@bash scripts/stack/db-check.sh
+
+stack-db-bootstrap: ## Re-run db/bootstrap.sh in the stack's postgres: creates what is missing, sets the role passwords again, changes no data
+	@bash scripts/stack/db-bootstrap.sh

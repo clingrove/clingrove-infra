@@ -15,7 +15,7 @@ Type `make` alone to print every shortcut with a one-line description.
 - [Settings](#settings)
 - [Which shortcuts run which](#which-shortcuts-run-which)
 
-The `Makefile` has 41 shortcuts. They fall into four groups:
+The `Makefile` has 50 shortcuts. They fall into four groups:
 
 - **Main**: the ones you type day to day.
 - **Helpers**: checks and steps that the main shortcuts run for you. You rarely type them.
@@ -92,6 +92,8 @@ made-up data only.
 | `stack-super-user-local` | After `stack-up-local`, once | `scripts/stack/create-super-user-local.sh`: creates `super.local@example.test` (SUPER_USER, no org_id, password from `secrets/kc_dev_user_password`). Changes nothing when it exists. |
 | `stack-down-local` | When you are done | Removes the stack and the Docker secrets with label `clingrove.env=local`. Keeps the volumes and the Swarm. |
 | `stack-reset-local` | To start the local stack from empty | **Destructive.** `stack-down-local`, then deletes the `clingrove_stack_*` volumes. Asks you to type `yes` (`RESET_CONFIRM=yes` skips it). |
+| `stack-db-check` | After a first deploy, after a change in `db/` is deployed, or when a service cannot log in to its database | `scripts/stack/db-check.sh`, read-only: one line, OK or MISSING, per database, role and extension the bootstrap creates; also that PUBLIC cannot connect and that `_app` and `_platform` roles are not superuser and have no BYPASSRLS (else WRONG). Fails if anything is not OK. Works on any stack `clingrove` the Docker context points to. See [Database on the stack](../production/database.md). |
+| `stack-db-bootstrap` | When `stack-db-check` fails, or after a deploy that adds a service, role or extension | `scripts/stack/db-bootstrap.sh`: runs `db/bootstrap.sh` again in the stack's postgres container. Creates what is missing and changes no data, but sets every role password again from the mounted secrets. Works on any stack `clingrove`, also production. |
 
 ## Settings
 

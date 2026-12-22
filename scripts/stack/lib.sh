@@ -115,6 +115,38 @@ stack_container() {
   docker ps -q --filter "label=com.docker.swarm.service.name=${STACK_NAME}_$1" | tr -d '\r' | head -n 1
 }
 
+# --- Database (CLG-260) ---------------------------------------------------------------------
+# Shared by db-check.sh and db-bootstrap.sh. The caller defines log and die.
+
+# stack_db_select: sets DB_CID to the running postgres container of the stack. Stops if there is
+# none, or if it is not healthy yet: on a first start the bootstrap may still be running in it.
+stack_db_select() {
+  local health
+  docker info >/dev/null 2>&1 || die "Docker is not reachable"
+  DB_CID=$(stack_container postgres)
+  [ -n "$DB_CID" ] ||
+    die "no running postgres container of stack $STACK_NAME on this Docker host (docker service ps ${STACK_NAME}_postgres)"
+  health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$DB_CID" | tr -d '\r')
+  [ "$health" = healthy ] || die "postgres is not healthy yet (health: $health); wait until it is, then run this again"
+}
+
+# stack_db_file <name>: a file of /clingrove-db in the container, the ones bootstrap.sh reads.
+# MSYS_NO_PATHCONV: Git Bash would turn the container path into a Windows path.
+stack_db_file() {
+  MSYS_NO_PATHCONV=1 docker exec "$DB_CID" cat "/clingrove-db/$1" | tr -d '\r'
+}
+
+# stack_db_warn_not_deployed: warns when db/ of this checkout is not what the container has.
+stack_db_warn_not_deployed() {
+  local name deployed changed=()
+  for name in bootstrap.sh services.txt extensions.txt extra-roles.txt; do
+    deployed=$(stack_db_file "$name") || die "cannot read /clingrove-db/$name in the postgres container"
+    [ "$deployed" = "$(tr -d '\r' <"db/$name")" ] || changed+=("db/$name")
+  done
+  [ "${#changed[@]}" -eq 0 ] ||
+    log "WARNING: not deployed, so not used here: ${changed[*]} (this checkout differs from the running postgres; deploy first)" >&2
+}
+
 # stack_fetch_caddy_root: copies the certificate of Caddy's test authority to $CADDY_ROOT, to
 # trust it explicitly (curl --cacert). Fails if Caddy does not run or has none yet.
 stack_fetch_caddy_root() {

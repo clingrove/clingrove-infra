@@ -30,6 +30,7 @@ In staging and production, Caddy with HTTPS runs in front of it (CLG-257): see
 | `scripts/stack/check.sh` | `make stack-check`: checks the three stack files without secrets or a daemon (see [Validation](#validation)). |
 | `scripts/stack/create-secrets.sh <env>` | Creates the Docker secrets of a staging or production Swarm with new values and an encrypted copy: [Secrets on a server](secrets.md). |
 | `scripts/stack/restore-secrets.sh <env>` | Creates them again from the encrypted copies: [Restoring the secrets](secrets.md#restoring-the-secrets). |
+| `scripts/stack/db-check.sh`, `scripts/stack/db-bootstrap.sh` | `make stack-db-check` and `make stack-db-bootstrap`: check and repair the databases and roles: [Database on the stack](database.md). |
 
 The env files hold no secrets and no real host names. Paths in `stack.yml` are relative to
 `stack/` (`../db/bootstrap.sh`).
@@ -163,7 +164,8 @@ if `AUTH_HOST` is set and is not the host of `AUTH_URL`.
   its lists are configs at the compose paths (`/clingrove-db/...`,
   `/docker-entrypoint-initdb.d/10-bootstrap.sh`), scripts mode 0555. `SECRETS_DIR=/run/secrets`:
   the bootstrap reads each role password from `/run/secrets/db_<role>`. The initdb script runs
-  only on an empty volume; to re-run the bootstrap, exec `/clingrove-db/bootstrap.sh` in the task.
+  only on an empty volume. Check and re-run it with `make stack-db-check` and
+  `make stack-db-bootstrap`: [Database on the stack](database.md).
 - **rabbitmq**: fixed hostname `rabbitmq` (node name `rabbit@rabbitmq`, so the volume
   `clingrove_stack_rabbitmq` is reused). `rabbitmq.conf` is a config; the rendered definitions are the
   secret `rabbitmq_definitions` at `/etc/rabbitmq/definitions.json` (they hold password hashes).
