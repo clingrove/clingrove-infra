@@ -55,7 +55,7 @@ IDE_DOCKER := $(filter-out web-clinic web-platform $(IDE),$(APPS_SERVICES)) $(fi
 	up-ide ide-env smoke-s2s test-db test-keycloak test-keycloak-config test-mailpit test-apps test-ide test-e3 test \
 	stack-check stack-up-local stack-down-local stack-reset-local stack-super-user-local stack-smoke-local \
 	stack-up-local-https stack-smoke-local-https stack-db-check stack-db-bootstrap \
-	stack-mail-staging
+	stack-mail-staging stack-keycloak-permissions stack-super-user
 
 help: ## List targets (default)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -414,3 +414,16 @@ stack-db-bootstrap: ## Re-run db/bootstrap.sh in the stack's postgres: creates w
 # No address here: STAGING_SSH comes from the command line or the shell.
 stack-mail-staging: ## Read the staging emails at http://localhost:8025 through an SSH tunnel (STAGING_SSH=<ssh target>; docs/production/staging-mail.md)
 	@bash scripts/stack/mail-staging.sh
+
+# Keycloak setup after a deploy (docs/production/keycloak-setup.md), on any stack clingrove.
+KC_PERMISSIONS_SCRIPT ?= $(CLINGROVE_KEYCLOAK_DIR)/scripts/apply-admin-permissions.sh
+stack-keycloak-permissions: ## Give tenant-admin its admin permissions in the stack's Keycloak (KC_PERMISSIONS_SCRIPT=<path to apply-admin-permissions.sh>)
+	@bash scripts/stack/keycloak-permissions.sh "$(KC_PERMISSIONS_SCRIPT)"
+
+# make passes variables given on its command line on to the script's shell.
+stack-super-user: ## Create a Super User, who gets a link by email (SU_EMAIL= SU_FIRST= SU_LAST=; new link: SU_EMAIL= SU_RESEND=1)
+	@if [ -n "$$SU_RESEND" ]; then \
+		bash scripts/stack/create-super-user.sh --resend "$$SU_EMAIL"; \
+	else \
+		bash scripts/stack/create-super-user.sh "$$SU_EMAIL" "$$SU_FIRST" "$$SU_LAST"; \
+	fi

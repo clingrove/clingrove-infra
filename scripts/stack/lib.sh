@@ -286,3 +286,181 @@ secrets_work_dir() {
   (umask 077 && { mktemp -d /dev/shm/clingrove-secrets.XXXXXX 2>/dev/null ||
     mktemp -d "${TMPDIR:-/tmp}/clingrove-secrets.XXXXXX"; })
 }
+
+# --- Keycloak setup (CLG-267) ---------------------------------------------------------------
+# Shared by keycloak-permissions.sh and create-super-user.sh. The caller defines log and die and
+# runs stack_kc_job_traps before stack_kc_job.
+
+# Tools for the one-off jobs: bash, curl and jq, which no image of the stack has together.
+# Exact version and digest (multi-arch index): change both together.
+KC_JOB_IMAGE=mcr.microsoft.com/azure-cli:2.77.0@sha256:d41153958a61392a4c9db1591e33b533ca8ab8b59529d212d06bb6ec7e9c1f25
+
+# stack_kc_select: stops unless this is a Swarm manager with the stack's Keycloak. Sets
+# KC_ADMIN_SECRET, the name of the Docker secret with kcadmin's password (kc_admin, or another name
+# while it is being changed, docs/production/secrets.md), and KC_ENV, its clingrove.env label.
+stack_kc_select() {
+  local service
+  secrets_check_swarm_manager
+  for service in keycloak keycloak-config; do
+    docker service inspect "${STACK_NAME}_$service" >/dev/null 2>&1 ||
+      die "service ${STACK_NAME}_$service not found: deploy the stack first (docs/production/stack.md)"
+  done
+  KC_ADMIN_SECRET=$(docker service inspect "${STACK_NAME}_keycloak-config" --format \
+    '{{range .Spec.TaskTemplate.ContainerSpec.Secrets}}{{if eq .File.Name "kc_admin"}}{{.SecretName}}{{end}}{{end}}' | tr -d '\r')
+  [ -n "$KC_ADMIN_SECRET" ] || die "${STACK_NAME}_keycloak-config has no secret kc_admin"
+  KC_ENV=$(docker secret inspect "$KC_ADMIN_SECRET" --format '{{index .Spec.Labels "clingrove.env"}}' | tr -d '\r')
+  [ -n "$KC_ENV" ] && [ "$KC_ENV" != "<no value>" ] ||
+    die "the Docker secret $KC_ADMIN_SECRET has no label clingrove.env (docs/production/secrets.md)"
+}
+
+# stack_kc_healthy: all tasks of keycloak run (Swarm counts a task only once it is healthy) and
+# no update is in progress.
+stack_kc_healthy() {
+  local update replicas
+  update=$(docker service inspect --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' "${STACK_NAME}_keycloak" 2>/dev/null | tr -d '\r') || return 1
+  case "$update" in ""|completed|rollback_completed) ;; *) return 1 ;; esac
+  replicas=$(docker service ls --format '{{.Name}} {{.Replicas}}' | tr -d '\r' | awk -v s="${STACK_NAME}_keycloak" '$1 == s {print $2}')
+  [[ "$replicas" =~ ^([0-9]+)/([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ] && [ "${BASH_REMATCH[1]}" -gt 0 ]
+}
+
+# stack_kc_config_state: complete, failed or running (the newest task of keycloak-config decides).
+stack_kc_config_state() {
+  local tasks first
+  tasks=$(docker service ps --format '{{.DesiredState}}|{{.CurrentState}}' "${STACK_NAME}_keycloak-config" 2>/dev/null | tr -d '\r' || true)
+  first=$(sed -n 1p <<<"$tasks")
+  if [[ "$first" == *"|Complete"* ]]; then
+    echo complete
+    return
+  fi
+  if ! grep -qE '^(Running|Ready)\|' <<<"$tasks" && grep -qE '\|(Failed|Rejected)' <<<"$tasks"; then
+    echo failed
+  else
+    echo running
+  fi
+}
+
+# stack_kc_report <service>: its tasks and last log lines, on stderr.
+stack_kc_report() {
+  {
+    echo "--- docker service ps $1"
+    docker service ps --no-trunc --format '{{.Name}} {{.CurrentState}} {{.Error}}' "$1" 2>&1 | sed -n 1,5p || true
+    echo "--- last log lines of $1"
+    docker service logs --raw --tail 30 "$1" 2>&1 | tail -n 30 || true
+  } >&2
+}
+
+# stack_kc_wait: waits until keycloak is healthy and keycloak-config has completed
+# (KC_WAIT_SECONDS, default 600). Stops if the import failed or the time is over.
+stack_kc_wait() {
+  local seconds=${KC_WAIT_SECONDS:-600} deadline config pending
+  deadline=$((SECONDS + seconds))
+  while :; do
+    pending=()
+    stack_kc_healthy || pending+=(keycloak)
+    config=$(stack_kc_config_state)
+    if [ "$config" = failed ]; then
+      stack_kc_report "${STACK_NAME}_keycloak-config"
+      die "keycloak-config failed (realm import), see above; nothing was done"
+    fi
+    [ "$config" = complete ] || pending+=(keycloak-config)
+    [ "${#pending[@]}" -gt 0 ] || break
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      for config in "${pending[@]}"; do stack_kc_report "${STACK_NAME}_$config"; done
+      die "not ready after $seconds seconds: ${pending[*]}; nothing was done"
+    fi
+    log "waiting for: ${pending[*]}"
+    sleep 5
+  done
+  log "keycloak is healthy and keycloak-config has completed"
+}
+
+# The job that runs, or nothing. Its name is also the name of its script (a Swarm config) and of
+# its input (a Swarm secret).
+KC_JOB=
+
+# stack_kc_job_cleanup: removes the job's service, config and secret.
+stack_kc_job_cleanup() {
+  local kind i left=()
+  [ -n "$KC_JOB" ] || return 0
+  # A second Ctrl+C must not stop the cleanup.
+  trap '' INT TERM HUP
+  for kind in service config secret; do
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      docker "$kind" inspect "$KC_JOB" >/dev/null 2>&1 || break
+      docker "$kind" rm "$KC_JOB" >/dev/null 2>&1 || sleep 1
+    done
+    if docker "$kind" inspect "$KC_JOB" >/dev/null 2>&1; then left+=("docker $kind rm $KC_JOB"); fi
+  done
+  [ "${#left[@]}" -eq 0 ] || log "WARNING: not removed; run: $(printf '%s; ' "${left[@]}")" >&2
+  KC_JOB=
+}
+
+# stack_kc_job_traps: the cleanup on every exit, also Ctrl+C and a lost SSH connection.
+stack_kc_job_traps() {
+  trap stack_kc_job_cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+}
+
+# stack_kc_job <name> <script> [docker service create options...]: runs a bash script once on
+# the network internal, where http://keycloak:8080 answers, as a Swarm service without restart.
+# kcadmin's password is the file /run/secrets/kc_admin; stdin, if KC_JOB_INPUT=yes, is the file
+# /run/secrets/input. Neither is ever an argument or a variable. Prints the job's output;
+# returns 1, with the last lines on stderr, when it fails.
+stack_kc_job() {
+  local name=clingrove-kc-$1 script=$2 seconds=${KC_JOB_SECONDS:-600} deadline task out i
+  local options=()
+  shift 2
+  if docker service inspect "$name" >/dev/null 2>&1; then
+    die "the service $name exists: another run is busy, or one was killed (then: docker service rm $name)"
+  fi
+  # From here on the names are this run's. A killed run may have left its config or secret.
+  KC_JOB=$name
+  docker config rm "$name" >/dev/null 2>&1 || true
+  docker secret rm "$name" >/dev/null 2>&1 || true
+
+  tr -d '\r' <"$script" | docker config create "$name" - >/dev/null || die "cannot store the script as a Swarm config"
+  if [ "${KC_JOB_INPUT:-no}" = yes ]; then
+    docker secret create "$name" - >/dev/null || die "cannot store the input as a Swarm secret"
+    options+=(--secret "source=$name,target=input,uid=65534,gid=65534,mode=0400")
+  fi
+  # MSYS_NO_PATHCONV: Git Bash would turn the container paths into Windows paths.
+  MSYS_NO_PATHCONV=1 docker service create --detach --quiet --name "$name" \
+    --restart-condition none --network "${STACK_NAME}_internal" \
+    --user 65534:65534 --read-only --cap-drop ALL --limit-memory 128M \
+    --mount type=tmpfs,destination=/tmp,tmpfs-mode=1777 \
+    --secret "source=$KC_ADMIN_SECRET,target=kc_admin,uid=65534,gid=65534,mode=0400" \
+    --config "source=$name,target=/job/run.sh,mode=0444" \
+    --env KC_URL=http://keycloak:8080 \
+    --env CLINGROVE_KC_ADMIN_PASSWORD_FILE=/run/secrets/kc_admin \
+    ${options[@]+"${options[@]}"} "$@" \
+    --entrypoint bash "$KC_JOB_IMAGE" /job/run.sh >/dev/null </dev/null || die "cannot start the service $name"
+  log "running in the one-off service $name (the first run downloads its image)"
+
+  deadline=$((SECONDS + seconds))
+  while :; do
+    task=$(docker service ps --no-trunc --format '{{.CurrentState}}|{{.Error}}' "$name" | tr -d '\r' | sed -n 1p) || task=
+    case "$task" in Complete*|Failed*|Rejected*|Shutdown*|Orphaned*|Remove*) break ;; esac
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      stack_kc_report "$name"
+      echo "the job did not finish in $seconds seconds (${task:-no task})" >&2
+      return 1
+    fi
+    sleep 2
+  done
+  # The log can lag a moment behind the end of the task.
+  for i in 1 2 3 4 5; do
+    out=$(docker service logs --raw "$name" 2>&1 | tr -d '\r') || out=
+    [ -z "$out" ] || break
+    sleep 1
+  done
+  case "$task" in
+    Complete*) printf '%s\n' "$out" ;;
+    *)
+      printf '%s\n' "${out:-(no log lines)}" | tail -n 40 >&2
+      echo "the job failed: $task" >&2
+      return 1
+      ;;
+  esac
+}
