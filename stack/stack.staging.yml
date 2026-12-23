@@ -4,7 +4,7 @@
 #   docker stack deploy -c stack/stack.yml -c stack/stack.proxy.yml \
 #     -c stack/stack.staging.yml clingrove
 #
-# Adds only Mailpit, which catches every email instead of sending it. The emails contain
+# Turns off Loki, Alloy and Grafana (0 tasks, below) and adds Mailpit, which catches every email instead of sending it. The emails contain
 # set-password links, so its page has no published port and no Caddy route. Read them through an
 # SSH tunnel: make stack-mail-staging, docs/production/staging-mail.md.
 version: "3.8"
@@ -18,6 +18,22 @@ networks:
     driver: overlay
 
 services:
+  # No log collection on staging: the server is too small. An override file cannot remove a
+  # service, so these three stay as services with 0 tasks: no container, no memory. Their secret
+  # (grafana_admin) must still exist. alloy is global in stack.yml, and a global service has no
+  # number of tasks, so it becomes replicated here. Swarm cannot change the mode of a service that
+  # exists: to turn alloy on or off later, first run docker service rm clingrove_alloy.
+  loki:
+    deploy:
+      replicas: 0
+  alloy:
+    deploy:
+      mode: replicated
+      replicas: 0
+  grafana:
+    deploy:
+      replicas: 0
+
   mailpit:
     # The version of stack/stack.local.yml, with its digest (multi-arch index). Change both
     # together. Messages are kept in memory and lost on restart: no volume on purpose.

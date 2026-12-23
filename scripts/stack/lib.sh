@@ -188,6 +188,193 @@ stack_kc_admin_header() {
   rm -f "$3.json"
 }
 
+# --- Ports, images and waiting (CLG-253, CLG-268) ---------------------------------------------
+# Shared by up-local.sh and deploy-remote.sh. The caller defines log and die.
+
+# stack_port_taken <port> [service]: true if something else than this stack (or than that service
+# of it) listens on the port.
+stack_port_taken() {
+  local port=$1 filter="label=com.docker.stack.namespace=$STACK_NAME" ours
+  [ -z "${2:-}" ] || filter="label=com.docker.swarm.service.name=${STACK_NAME}_$2"
+  ours=$(docker ps --filter "$filter" --format '{{.Ports}}' 2>/dev/null || true)
+  if grep -qE "(0\.0\.0\.0|\[::\]|::|127\.0\.0\.1):$port->" <<<"$ours"; then return 1; fi
+  if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then return 0; fi
+  # A program that listens on one address only (Linux).
+  command -v ss >/dev/null 2>&1 || return 1
+  [ -n "$(ss -Hltn "sport = :$port" 2>/dev/null)" ]
+}
+
+# stack_pull_images <image...>: pulls each one. Returns 1 at the first that fails.
+stack_pull_images() {
+  local image out
+  for image in "$@"; do
+    if ! out=$(docker pull -q "$image" 2>&1); then
+      echo "$out" | tail -n 3 >&2
+      case "$out" in
+        *denied*|*unauthorized*|*authentication*)
+          log "cannot pull $image: log in to GHCR first:" >&2
+          echo "  docker login ghcr.io -u <your GitHub user> --password-stdin" >&2
+          echo "  (paste a GitHub token with read:packages on stdin; it is not stored in this repo)" >&2
+          ;;
+      esac
+      log "pull failed: $image" >&2
+      return 1
+    fi
+  done
+}
+
+# stack_log_filter: masks what may be a secret or patient data in log lines: values of password,
+# secret, token and key settings, bearer tokens, JWTs, long random text, all of a request path after
+# its first part (check-in links hold a token), query strings, email
+# addresses, numbers of 7 digits or more (national IDs, phones) and text that is not ASCII (Arabic
+# names). Drops the lines in which postgres repeats data (DETAIL, STATEMENT, CONTEXT, PARAMETERS).
+# A safety net, not a proof: a name in Latin letters is not recognised.
+stack_log_filter() {
+  LC_ALL=C sed -E \
+    -e '/(DETAIL|STATEMENT|CONTEXT|PARAMETERS|QUERY|HINT): /d' \
+    -e 's/([Bb]earer|[Bb]asic) +[A-Za-z0-9._~+\/=-]+/\1 ***/g' \
+    -e 's/eyJ[A-Za-z0-9._-]+/***/g' \
+    -e 's/([A-Za-z_.-]*([Pp]assword|PASSWORD|[Pp]asswd|[Ss]ecret|SECRET|[Tt]oken|TOKEN|[Aa]pi[Kk]ey|_[Kk]ey|_KEY)"?) *[=:] *("[^"]*"|[^ ,;}]+)/\1=***/g' \
+    -e 's/("(path|uri|url)" *: *"(https?:\/\/[^\/"]*)?\/[^\/"?]*)[^"]*"/\1\/***"/g' \
+    -e 's/\?[A-Za-z0-9_.-]+=[^ "]*/?***/g' \
+    -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+/***@***/g' \
+    -e 's/[A-Za-z0-9+\/_-]{40,}={0,2}/***/g' \
+    -e 's/[0-9]{7,}/***/g' \
+    -e 's/[\x80-\xFF]+/***/g'
+}
+
+# stack_report_failure <service...>: tasks and last log lines of each, filtered, on stderr.
+stack_report_failure() {
+  local svc tasks task
+  for svc in "$@"; do
+    # The newest task that failed, or else the newest one: the log of the whole service mixes in
+    # older tasks that worked.
+    tasks=$(docker service ps --no-trunc --format '{{.ID}} {{.CurrentState}}' "${STACK_NAME}_$svc" 2>/dev/null | tr -d '\r' || true)
+    task=$(awk '$2 ~ /^(Failed|Rejected)$/ {print $1; exit}' <<<"$tasks")
+    [ -n "$task" ] || task=$(awk 'NR == 1 {print $1}' <<<"$tasks")
+    {
+      echo "--- docker service ps ${STACK_NAME}_$svc"
+      docker service ps --no-trunc --format '{{.Name}} {{.CurrentState}} {{.Error}}' "${STACK_NAME}_$svc" 2>&1 | sed -n 1,8p || true
+      echo "--- last logs of ${STACK_NAME}_$svc, newest failed task (filtered)"
+      docker service logs --raw --tail 40 "${task:-${STACK_NAME}_$svc}" 2>&1 | tail -n 40 | stack_log_filter || true
+    } >&2
+  done
+}
+
+# Service -> image it must run. Empty: stack_service_state does not compare images.
+declare -A STACK_IMAGES=()
+
+# stack_service_state <service>: ready, waiting or failed.
+# ready: no update in progress, all tasks running (Swarm counts a task with a healthcheck as
+# running only once it is healthy; checked again on the containers) and, if STACK_IMAGES has the
+# service, every running task has that digest. failed: the update was paused or rolled back, or the
+# service is set to another digest (docker stack deploy does not report either).
+stack_service_state() {
+  local svc="${STACK_NAME}_$1" want=${STACK_IMAGES[$1]:-} update image replicas health task
+  update=$(docker service inspect --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' "$svc" 2>/dev/null | tr -d '\r') || update=missing
+  case "$update" in
+    ""|completed) ;;
+    paused|rollback_*) echo failed; return ;;
+    *) echo waiting; return ;;
+  esac
+  if [ -n "$want" ]; then
+    image=$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "$svc" 2>/dev/null | tr -d '\r') || { echo waiting; return; }
+    [ "${image##*@}" = "${want##*@}" ] || { echo failed; return; }
+    for task in $(docker service ps -q --no-trunc --filter desired-state=running "$svc" 2>/dev/null | tr -d '\r'); do
+      image=$(docker inspect --type task --format '{{.Spec.ContainerSpec.Image}}' "$task" 2>/dev/null | tr -d '\r') || image=
+      [ "${image##*@}" = "${want##*@}" ] || { echo waiting; return; }
+    done
+  fi
+  replicas=$(docker service ls --filter "name=$svc" --format '{{.Name}} {{.Replicas}}' | tr -d '\r' | awk -v s="$svc" '$1 == s {print $2}')
+  if ! [[ "$replicas" =~ ^([0-9]+)/([0-9]+) ]] || [ "${BASH_REMATCH[1]}" != "${BASH_REMATCH[2]}" ] || [ "${BASH_REMATCH[2]}" -eq 0 ]; then
+    echo waiting
+    return
+  fi
+  for health in starting unhealthy; do
+    [ -z "$(docker ps -q --filter "label=com.docker.swarm.service.name=$svc" --filter "health=$health")" ] || { echo waiting; return; }
+  done
+  echo ready
+}
+
+# stack_wait_services <seconds> <service...>: waits until every service is ready, twice in a row,
+# and keycloak-config, if named, has completed. On a failure or when the time is over: reports the
+# services, sets STACK_WAIT_ERROR and returns 1.
+stack_wait_services() {
+  local seconds=$1 deadline s state rounds=0
+  local pending broken
+  shift
+  STACK_WAIT_ERROR=
+  deadline=$((SECONDS + seconds))
+  # Give Swarm a moment to start rolling the changed services before the first check.
+  sleep 5
+  while :; do
+    pending=()
+    broken=()
+    for s in "$@"; do
+      if [ "$s" = keycloak-config ]; then state=$(stack_kc_config_state); else state=$(stack_service_state "$s"); fi
+      case "$state" in
+        ready|complete) ;;
+        failed) broken+=("$s") ;;
+        *) pending+=("$s") ;;
+      esac
+    done
+    if [ "${#broken[@]}" -gt 0 ]; then
+      stack_report_failure "${broken[@]}"
+      if [ "${broken[*]}" = keycloak-config ]; then
+        STACK_WAIT_ERROR="keycloak-config failed (realm import); see above"
+      else
+        STACK_WAIT_ERROR="update failed and was rolled back or paused: ${broken[*]}"
+      fi
+      return 1
+    fi
+    if [ "${#pending[@]}" -eq 0 ]; then
+      rounds=$((rounds + 1))
+      [ "$rounds" -lt 2 ] || return 0
+      sleep 5
+      continue
+    fi
+    rounds=0
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      stack_report_failure "${pending[@]}"
+      STACK_WAIT_ERROR="not ready after $seconds seconds: ${pending[*]}"
+      return 1
+    fi
+    log "waiting for: ${pending[*]}"
+    sleep 10
+  done
+}
+
+# stack_config_services <stack file...>: "service image replicas" per service, as docker stack
+# deploy reads the files (replicas is - when not set). Needs Docker 25 or later and the variables.
+stack_config_services() {
+  local f args=()
+  for f in "$@"; do args+=(-c "$f"); done
+  docker stack config "${args[@]}" | tr -d '\r' | awk '
+    function out() { if (name != "") print name, image, replicas }
+    /^[^ ]/ { if (s) out(); name = ""; s = ($1 == "services:"); next }
+    s && /^  [^ ]/ { out(); name = $1; sub(/:$/, "", name); gsub(/"/, "", name); image = "-"; replicas = "-" }
+    s && /^    image: / { image = $2; gsub(/"/, "", image) }
+    s && /^      replicas: / { replicas = $2 }
+    END { if (s) out() }'
+}
+
+# stack_off_services: the services that stack.staging.yml sets to 0 tasks, one per line. Read from
+# the YAML text: Docker Compose before 2.17 loses a 0 when it merges files (docker stack does not).
+stack_off_services() {
+  tr -d '\r' <"$STACK_STAGING_FILE" | awk '
+    /^[^ #]/ { s = ($1 == "services:") }
+    s && /^  [a-z0-9-]+:$/ { name = $1; sub(/:$/, "", name) }
+    s && /^      replicas: 0$/ { print name }'
+}
+
+# stack_memory_mib: the sum of the memory limits, in MiB, of the services that have tasks on
+# staging, from docker compose config --format json on stdin.
+stack_memory_mib() {
+  jq --arg off "$(stack_off_services)" '($off | split("\n")) as $off
+    | [.services | to_entries[] | select(.key as $k | $off | index($k) | not)
+      | .value.deploy.resources.limits.memory // 0 | tonumber] | add / 1048576 | floor'
+}
+
 # --- Swarm secrets (CLG-254, CLG-255) -----------------------------------------------------
 # Shared by create-secrets.sh and restore-secrets.sh. The caller defines log and die.
 
@@ -323,6 +510,11 @@ stack_kc_healthy() {
   [[ "$replicas" =~ ^([0-9]+)/([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ] && [ "${BASH_REMATCH[1]}" -gt 0 ]
 }
 
+# stack_kc_config_task: the id of the newest task of keycloak-config, or nothing.
+stack_kc_config_task() {
+  docker service ps -q --no-trunc "${STACK_NAME}_keycloak-config" 2>/dev/null | tr -d '\r' | sed -n 1p || true
+}
+
 # stack_kc_config_state: complete, failed or running (the newest task of keycloak-config decides).
 stack_kc_config_state() {
   local tasks first
@@ -345,7 +537,7 @@ stack_kc_report() {
     echo "--- docker service ps $1"
     docker service ps --no-trunc --format '{{.Name}} {{.CurrentState}} {{.Error}}' "$1" 2>&1 | sed -n 1,5p || true
     echo "--- last log lines of $1"
-    docker service logs --raw --tail 30 "$1" 2>&1 | tail -n 30 || true
+    docker service logs --raw --tail 30 "$1" 2>&1 | tail -n 30 | stack_log_filter || true
   } >&2
 }
 

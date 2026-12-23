@@ -13,7 +13,9 @@ In staging and production, Caddy with HTTPS runs in front of it (CLG-257): see
 On staging, Mailpit catches every email instead of sending it: see
 [Emails on staging](staging-mail.md).
 
-After a deploy, Keycloak needs two more steps, tenant-admin's permissions and the first Super
+Staging is deployed with one command, `make deploy-staging`: see [Deploying to staging](deploy.md).
+
+After a deploy by hand, Keycloak needs two more steps, tenant-admin's permissions and the first Super
 User: see [Keycloak setup](keycloak-setup.md).
 
 ## Files
@@ -32,7 +34,8 @@ User: see [Keycloak setup](keycloak-setup.md).
 | `stack/stack.local-https.yml` | Local [HTTPS run](local-run.md#https-run) only (CLG-258), merged over `stack.yml` and `stack.proxy.yml`: Mailpit and Grafana's port. |
 | `stack/stack.local.yml` | Local Swarm only (CLG-253), merged over `stack.yml`: ports with `mode: host` (gateway 8080, Keycloak 8180, Grafana 3000, Mailpit 8025), Grafana also on `edge`, both networks `attachable: true`, and Mailpit. How to run it: [Local Swarm run](local-run.md). |
 | `stack/stack.proxy.yml` | Staging and production (CLG-257), merged over `stack.yml`: Caddy on ports 80 and 443, a fixed subnet for `edge`, and the gateway and Keycloak trusting that subnet. See [Reverse proxy](proxy.md). |
-| `stack/stack.staging.yml` | Staging only, merged over `stack.yml` and `stack.proxy.yml`: Mailpit, without a published port. See [Emails on staging](staging-mail.md). |
+| `stack/stack.staging.yml` | Staging only, merged over `stack.yml` and `stack.proxy.yml`: Mailpit, without a published port, and 0 tasks for Loki, Alloy and Grafana. See [Emails on staging](staging-mail.md). |
+| `scripts/stack/deploy.sh`, `scripts/stack/deploy-remote.sh` | `make deploy-staging`: the laptop side and the server side of a staging deploy. See [Deploying to staging](deploy.md). |
 | `scripts/stack/mail-staging.sh` | `make stack-mail-staging`: opens the staging Mailpit on your laptop through an SSH tunnel. |
 | `config/caddy/Caddyfile` | Caddy's configuration, a Swarm config of `stack.proxy.yml`. |
 | `scripts/stack/check.sh` | `make stack-check`: checks the stack files without secrets or a daemon (see [Validation](#validation)). |
@@ -97,7 +100,7 @@ From `stack/env/<env>.env`:
 | `PLATFORM_URL` | yes | keycloak-config, web-platform config | Full URL of the platform app (`CLINGROVE_PLATFORM_BASE_URL`) and the platform `redirectUrl` / `postLogoutRedirectUri`. |
 | `INTAKE_URL` | yes | patient | Full URL of patient intake (`CLINGROVE_INTAKE_BASE_URL`). |
 | `AUTH_URL` | yes | keycloak, tenant-admin, patient, clingrove-ocr, gateway, web configs | Keycloak's public address, `KC_HOSTNAME`: the issuer of every token. The services check it as `KC_ISSUER_URI=${AUTH_URL}/realms/clingrove`; the gateway also allows it in its Content-Security-Policy (`CSP_AUTH_ORIGIN`), without which browsers block login outside the laptop. The web apps' `authority` is `${AUTH_URL}/realms/clingrove`. |
-| `HSTS_ENABLED` | yes | gateway | `CLINGROVE_GATEWAY_HSTS_ENABLED`. `false` locally (no TLS), `true` in staging and production. |
+| `HSTS_ENABLED` | yes | gateway | `CLINGROVE_GATEWAY_HSTS_ENABLED`. `false` locally (no TLS), `true` in production. Staging: `true` only with `TLS_MODE=letsencrypt`. |
 | `PLATFORM_ALLOWED_CIDRS` | yes, non-empty | gateway | Networks allowed on the platform host. Local: loopback plus Docker ranges. Staging/production: the real admin networks only, never Docker ranges (the example `192.0.2.0/24` is a placeholder). |
 | `PLATFORM_TRUSTED_PROXIES` | yes, non-empty | gateway | Proxies whose `X-Forwarded-For` the gateway trusts, for the platform allow-list and the rate limits. Staging/production: the same value as `EDGE_SUBNET`. Local: `127.0.0.1/32` (no proxy). |
 | `AUTH_HOST`, `TLS_MODE`, `ACME_EMAIL`, `KEYCLOAK_ADMIN_CIDRS`, `EDGE_SUBNET` | with `stack.proxy.yml` | caddy, gateway, keycloak | See [Reverse proxy: Variables](proxy.md#variables). |
@@ -224,6 +227,7 @@ if `AUTH_HOST` is set and is not the host of `AUTH_URL`.
   one replica each except alloy; updates `stop-first` with `failure_action: rollback`. Their
   files are configs (mode 0444) at the compose mount paths. How logs are collected and
   labelled: [Observability](../observability/README.md).
+- On staging these three have 0 tasks (`stack.staging.yml`): the server is too small. There, `docker service logs` shows the logs.
 - **loki**: command as compose (`-config.file=/etc/loki/loki.yaml -target=all`), config
   `loki_config` at `/etc/loki/loki.yaml`, volume `clingrove_stack_loki` at `/loki`. No
   healthcheck: the image has no shell. Logs are kept 7 days (`retention_period: 168h`).
@@ -389,7 +393,7 @@ pick up a new config on the next load.
   fails if anything but caddy publishes a port, with or without `stack.staging.yml`, if caddy publishes other ports than 80 and 443,
   if its image has no digest, or if the gateway and Keycloak do not trust exactly the subnet of
   `edge`. With `stack.staging.yml` it also fails if any image has no digest, if mailpit is not the only
-  added service, or if anything but mailpit is on `mail_view`. It fails if production settings use Mailpit as `SMTP_HOST`.
+  added service, if anything but mailpit is on `mail_view`, or if other services than Loki, Alloy and Grafana have 0 tasks; it prints the sum of the memory limits. It fails if production settings use Mailpit as `SMTP_HOST`.
 - `docker compose -f stack/stack.yml config -q` with the three sources loaded.
 - `scripts/stack/render-web-config.sh <env>` first: `config -q` fails on a missing
   `CONFIG_HASH_WEB_*` otherwise.

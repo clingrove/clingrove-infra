@@ -1,5 +1,8 @@
 # Keycloak setup after a deploy
 
+On staging, `make deploy-staging` does step 1 by itself ([Deploying to staging](deploy.md)). Step 2 is
+always by hand.
+
 A deploy starts Keycloak and imports the realm. Two things are still missing, and each has a
 script (CLG-267):
 
