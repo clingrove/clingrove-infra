@@ -76,12 +76,8 @@ if [ -n "$running_mode" ] && [ "$running_mode" != "$LOCAL_MODE" ]; then
 fi
 
 # Ports: free, or published by this stack (a second run).
-stack_ports=$(docker ps --filter "label=com.docker.stack.namespace=$STACK_NAME" --format '{{.Ports}}' 2>/dev/null || true)
 for p in $LOCAL_PORTS; do
-  if printf '%s\n' "$stack_ports" | grep -qE "(0\.0\.0\.0|\[::\]|::|127\.0\.0\.1):$p->"; then
-    continue
-  fi
-  if (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
+  if stack_port_taken "$p"; then
     die "port $p is in use by another program (Windows: netstat -ano | findstr :$p)"
   fi
 done
@@ -139,19 +135,7 @@ log "checks passed"
 
 # --- 2. Images ---------------------------------------------------------------------------
 
-for image in "${images[@]}"; do
-  if ! out=$(docker pull -q "$image" 2>&1); then
-    echo "$out" | tail -n 3 >&2
-    case "$out" in
-      *denied*|*unauthorized*|*authentication*)
-        echo "stack-up-$LOCAL_MODE: cannot pull $image: log in to GHCR first:" >&2
-        echo "  docker login ghcr.io -u <your GitHub user> --password-stdin" >&2
-        echo "  (paste a GitHub token with read:packages on stdin; it is not stored in this repo)" >&2
-        ;;
-    esac
-    die "pull failed: $image (nothing changed)"
-  fi
-done
+stack_pull_images "${images[@]}" || die "an image could not be pulled (nothing changed)"
 log "images pulled (${#images[@]})"
 
 # --- 3. Swarm ----------------------------------------------------------------------------
@@ -185,80 +169,9 @@ log "stack $STACK_NAME deployed; waiting up to $((WAIT_SECONDS / 60)) minutes fo
 
 # --- 6. Wait -----------------------------------------------------------------------------
 
-# ready_service <name>: all desired tasks running (Swarm counts a task with a healthcheck as
-# running only once it is healthy), checked again against the containers' health.
-ready_service() {
-  local svc="${STACK_NAME}_$1" replicas update
-  # A rolling update in progress (after a redeploy) is not ready yet.
-  update=$(docker service inspect --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' "$svc" 2>/dev/null || echo missing)
-  case "$update" in
-    ""|completed) ;;
-    paused|rollback_*) echo "$1" >> "$WORK_DIR/rolled-back"; return 1 ;;
-    *) return 1 ;;
-  esac
-  replicas=$(docker service ls --filter "name=$svc" --format '{{.Name}} {{.Replicas}}' | awk -v s="$svc" '$1 == s {print $2}')
-  [[ "$replicas" =~ ^([0-9]+)/([0-9]+) ]] || return 1
-  [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ] && [ "${BASH_REMATCH[2]}" -gt 0 ] || return 1
-  [ -z "$(docker ps -q --filter "label=com.docker.swarm.service.name=$svc" --filter health=starting)" ] &&
-    [ -z "$(docker ps -q --filter "label=com.docker.swarm.service.name=$svc" --filter health=unhealthy)" ]
-}
-
-# keycloak_config_state: complete, failed or running (the newest task decides).
-keycloak_config_state() {
-  local tasks first
-  tasks=$(docker service ps --format '{{.DesiredState}}|{{.CurrentState}}' "${STACK_NAME}_keycloak-config" 2>/dev/null || true)
-  first=$(head -n 1 <<<"$tasks")
-  case "$first" in
-    *"|Complete"*) echo complete; return ;;
-  esac
-  if ! grep -qE '^(Running|Ready)\|' <<<"$tasks" && grep -qE '\|(Failed|Rejected)' <<<"$tasks"; then
-    echo failed
-  else
-    echo running
-  fi
-}
-
-report_failure() {
-  local svc
-  for svc in "$@"; do
-    echo "--- docker service ps ${STACK_NAME}_$svc" >&2
-    docker service ps --no-trunc --format '{{.Name}} {{.CurrentState}} {{.Error}}' "${STACK_NAME}_$svc" 2>&1 | head -n 8 >&2 || true
-    echo "--- last logs of ${STACK_NAME}_$svc" >&2
-    docker service logs --no-task-ids --tail 40 "${STACK_NAME}_$svc" 2>&1 | tail -n 40 >&2 || true
-  done
-}
-
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
-# Give Swarm a moment to start rolling the changed services before the first check.
-sleep 5
-deadline=$((SECONDS + WAIT_SECONDS))
-while :; do
-  rm -f "$WORK_DIR/rolled-back"
-  pending=()
-  for s in "${services[@]}"; do
-    [ "$s" = keycloak-config ] && continue
-    ready_service "$s" || pending+=("$s")
-  done
-  kc_state=$(keycloak_config_state)
-  if [ "$kc_state" = failed ]; then
-    report_failure keycloak-config
-    die "keycloak-config failed (realm import); see above"
-  fi
-  [ "$kc_state" = complete ] || pending+=(keycloak-config)
-  if [ -s "$WORK_DIR/rolled-back" ]; then
-    mapfile -t rolled < "$WORK_DIR/rolled-back"
-    report_failure "${rolled[@]}"
-    die "update failed and was rolled back or paused: ${rolled[*]}"
-  fi
-  [ "${#pending[@]}" -eq 0 ] && break
-  if [ "$SECONDS" -ge "$deadline" ]; then
-    report_failure "${pending[@]}"
-    die "not ready after $((WAIT_SECONDS / 60)) minutes: ${pending[*]}"
-  fi
-  log "waiting for: ${pending[*]}"
-  sleep 15
-done
+stack_wait_services "$WAIT_SECONDS" "${services[@]}" || die "$STACK_WAIT_ERROR"
 log "every service is running (healthy where it has a healthcheck); keycloak-config complete"
 
 # --- 7. Admin permissions (as make kc-apply) ---------------------------------------------
@@ -270,7 +183,7 @@ if [ "$LOCAL_MODE" = local-https ]; then
     curl -fsS --max-time 10 "${LOCAL_CURL[@]}" -o /dev/null "$AUTH_URL/realms/clingrove" 2>"$WORK_DIR/tls-error"; do
     if [ "$SECONDS" -ge "$deadline" ]; then
       cat "$WORK_DIR/tls-error" >&2 || true
-      report_failure caddy
+      stack_report_failure caddy
       die "$AUTH_URL does not answer with a certificate of Caddy's test authority"
     fi
     sleep 3

@@ -21,8 +21,8 @@ sends nothing on, so any made-up address works.
 Emails are kept in memory only: a restart or a new deploy of Mailpit can delete them all. If you still need
 one, send it again.
 
-Mailpit comes from `stack/stack.staging.yml`, the third file of the staging deploy. Load the variables
-first ([Loading the variables](stack.md#loading-the-variables)):
+`make deploy-staging` deploys it ([Deploying to staging](deploy.md)). By hand: Mailpit comes from
+`stack/stack.staging.yml`, the third file of the staging deploy. Load the variables first ([Loading the variables](stack.md#loading-the-variables)):
 
 ```bash
 docker stack deploy --with-registry-auth -c stack/stack.yml -c stack/stack.proxy.yml \

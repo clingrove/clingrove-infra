@@ -26,7 +26,8 @@
 # 7. With stack.staging.yml: fails unless caddy alone publishes ports, exactly 80 and 443, every
 #    image has a digest, only the proxy and its two upstreams are on edge, the only added service
 #    is mailpit, and mailpit alone is on mail_view, with internal as its only other network, no
-#    volume and the version of stack.local.yml. Fails if production settings (the example, and
+#    volume and the version of stack.local.yml, and Loki, Alloy and Grafana have 0 tasks. Prints
+#    the sum of the memory limits of the services that run. Fails if production settings (the example, and
 #    production.env if it exists) use Mailpit as SMTP_HOST.
 # Prints PASS or FAIL per check; exit 1 if any fails.
 set -euo pipefail
@@ -37,7 +38,7 @@ cd "$(dirname "$0")/../.."
 
 case "${1:-}" in
   "") ;;
-  -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown argument: $1" >&2; exit 1 ;;
 esac
 
@@ -322,6 +323,18 @@ if [ -n "$staging_json" ] && [ -n "$proxy_json" ] && [ -n "$merged_json" ]; then
   else
     fail "$label: mailpit does not have the version of $STACK_LOCAL_FILE, got: ${image:-none}"
   fi
+fi
+
+if [ -n "$staging_json" ]; then
+  off=$(stack_off_services | sort | paste -sd ' ' -)
+  # A global service ignores replicas.
+  if [ "$off" = "alloy grafana loki" ] &&
+    jq -e '[.services[] | select(.deploy.mode == "global")] | length == 0' >/dev/null <<<"$staging_json"; then
+    pass "$STAGING_FILES: loki, alloy and grafana have 0 tasks, everything else runs"
+  else
+    fail "$STAGING_FILES: exactly loki, alloy and grafana must have 0 tasks, got: ${off:-none}"
+  fi
+  echo "stack-check: INFO $STAGING_FILES: memory limits add up to $(stack_memory_mib <<<"$staging_json") MiB (keycloak-config included, it runs only during a deploy)"
 fi
 
 env_value() { stack_env_value "$@"; }

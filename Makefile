@@ -55,7 +55,7 @@ IDE_DOCKER := $(filter-out web-clinic web-platform $(IDE),$(APPS_SERVICES)) $(fi
 	up-ide ide-env smoke-s2s test-db test-keycloak test-keycloak-config test-mailpit test-apps test-ide test-e3 test \
 	stack-check stack-up-local stack-down-local stack-reset-local stack-super-user-local stack-smoke-local \
 	stack-up-local-https stack-smoke-local-https stack-db-check stack-db-bootstrap \
-	stack-mail-staging stack-keycloak-permissions stack-super-user
+	stack-mail-staging stack-keycloak-permissions stack-super-user deploy-staging
 
 help: ## List targets (default)
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -414,6 +414,10 @@ stack-db-bootstrap: ## Re-run db/bootstrap.sh in the stack's postgres: creates w
 # No address here: STAGING_SSH comes from the command line or the shell.
 stack-mail-staging: ## Read the staging emails at http://localhost:8025 through an SSH tunnel (STAGING_SSH=<ssh target>; docs/production/staging-mail.md)
 	@bash scripts/stack/mail-staging.sh
+
+# STAGING_SSH as above. VERSION is a tag of this repo without the v.
+deploy-staging: ## Deploy a tagged version to staging over SSH (VERSION=X.Y.Z STAGING_SSH=<ssh target>; docs/production/deploy.md)
+	@bash scripts/stack/deploy.sh staging "$(VERSION)"
 
 # Keycloak setup after a deploy (docs/production/keycloak-setup.md), on any stack clingrove.
 KC_PERMISSIONS_SCRIPT ?= $(CLINGROVE_KEYCLOAK_DIR)/scripts/apply-admin-permissions.sh
