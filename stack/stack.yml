@@ -488,6 +488,8 @@ services:
       RABBITMQ_PORT: "5672"
       # Public intake address (served by the gateway on INTAKE_HOST).
       CLINGROVE_INTAKE_BASE_URL: ${INTAKE_URL:?INTAKE_URL is not set (load stack/env/<env>.env)}
+      # Public clinic app address: the Scan ID QR opens it on the phone.
+      CLINGROVE_APP_BASE_URL: ${APP_URL:?APP_URL is not set (load stack/env/<env>.env)}
       # ID card OCR over the internal network.
       CLINGROVE_PATIENT_OCR_BASE_URL: http://clingrove-ocr:8080
       TZ: UTC

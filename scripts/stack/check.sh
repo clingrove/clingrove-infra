@@ -29,6 +29,9 @@
 #    volume and the version of stack.local.yml, and Loki, Alloy and Grafana have 0 tasks. Prints
 #    the sum of the memory limits of the services that run. Fails if production settings (the example, and
 #    production.env if it exists) use Mailpit as SMTP_HOST.
+# 8. With stack.local.yml (local.env) and with stack.local-https.yml (local-https.env): fails
+#    unless patient's CLINGROVE_APP_BASE_URL is APP_URL and its CLINGROVE_INTAKE_BASE_URL is
+#    INTAKE_URL of that env file. Unset, patient falls back to a localhost address.
 # Prints PASS or FAIL per check; exit 1 if any fails.
 set -euo pipefail
 
@@ -38,7 +41,7 @@ cd "$(dirname "$0")/../.."
 
 case "${1:-}" in
   "") ;;
-  -h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown argument: $1" >&2; exit 1 ;;
 esac
 
@@ -265,6 +268,25 @@ if [ -n "$https_json" ] && [ -n "$merged_json" ] && [ -n "$proxy_json" ]; then
     fail "$label: mailpit or grafana differs from $STACK_LOCAL_FILE"
   fi
 fi
+
+# patient_urls <label> <json> <env file>: patient's public addresses are those of the env file.
+patient_urls() {
+  local label=$1 json=$2 env_file=$3 pair name var got want
+  [ -n "$json" ] || return 0
+  for pair in CLINGROVE_APP_BASE_URL:APP_URL CLINGROVE_INTAKE_BASE_URL:INTAKE_URL; do
+    name=${pair%%:*}
+    var=${pair#*:}
+    got=$(jq -r --arg name "$name" '.services.patient.environment[$name] // ""' <<<"$json")
+    want=$(stack_env_value "$env_file" "$var")
+    if [ -n "$want" ] && [ "$got" = "$want" ]; then
+      pass "$label: patient has $name = $var of $env_file"
+    else
+      fail "$label: patient's $name must be $var of $env_file (${want:-not set}), got: ${got:-none}"
+    fi
+  done
+}
+patient_urls "$STACK_FILE + $STACK_LOCAL_FILE" "$merged_json" stack/env/local.env
+patient_urls "$HTTPS_FILES" "$https_json" stack/env/local-https.env
 
 # Staging: Mailpit, never reachable from the internet (docs/production/staging-mail.md).
 if [ -n "$staging_json" ] && [ -n "$proxy_json" ] && [ -n "$merged_json" ]; then
