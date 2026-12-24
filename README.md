@@ -169,7 +169,8 @@ container). tenant-admin is reached only through the gateway:
   (`./gradlew -q bootJar` in `CLINGROVE_PATIENT_DIR`), then the image; with `PATIENT_IMAGE`
   set it is pulled instead (CLG-237).
 - Environment: `DB_URL=jdbc:postgresql://postgres:5432/clingrove_patient`, `RABBITMQ_HOST`,
-  `RABBITMQ_PORT`, `KC_*` as tenant-admin, `CLINGROVE_INTAKE_BASE_URL=http://intake.localhost:8080`.
+  `RABBITMQ_PORT`, `KC_*` as tenant-admin, `CLINGROVE_INTAKE_BASE_URL=http://intake.localhost:8080`,
+  `CLINGROVE_APP_BASE_URL=http://app.localhost:8080`.
 - Secrets (`make init`): `db_patient_app|owner|platform`, `mq_patient` (E2), and the
   `:key32` keys `patient_field_key`, `patient_blind_key`, `patient_intake_key`,
   `patient_intake_session_key`, `patient_captcha_key`.

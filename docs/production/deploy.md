@@ -3,6 +3,8 @@
 One command puts a tagged version of this repo on the staging server, checks it, and goes back to
 the last version that worked if something fails (CLG-268).
 
+Each step in detail, with a diagram: [How a staging deploy works](deploy-how-it-works.md).
+
 **Contents**
 
 - [What the command does](#what-the-command-does)
